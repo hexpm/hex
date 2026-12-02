@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (fb0fa4e), do not edit manually
+%% Vendored from hex_core v0.21.1 (c76dd7e), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -645,17 +645,27 @@ parse_freshness(_Header) ->
     [].
 
 %% @private
-%% The expiry is signed as 8 bytes, so a number that doesn't fit isn't one
-%% that the signature covers
+%% An entry has each of expires, key and sig once. The expiry is signed as 8
+%% bytes, so a number that doesn't fit isn't one that the signature covers.
 parse_freshness_entry(Entry) ->
-    Parameters = [freshness_parameter(Part) || Part <- binary:split(Entry, <<";">>, [global])],
     try
-        {_, Expires} = lists:keyfind(<<"expires">>, 1, Parameters),
-        {_, Key} = lists:keyfind(<<"key">>, 1, Parameters),
-        {_, Sig} = lists:keyfind(<<"sig">>, 1, Parameters),
+        Parameters = [
+            freshness_parameter(Part)
+         || Part <- binary:split(Entry, <<";">>, [global])
+        ],
+        [Expires] = [Value || {<<"expires">>, Value} <- Parameters],
+        [Key] = [Value || {<<"key">>, Value} <- Parameters],
+        [Sig] = [Value || {<<"sig">>, Value} <- Parameters],
+        true =
+            Expires =/= <<>> andalso
+                lists:all(
+                    fun(Digit) -> Digit >= $0 andalso Digit =< $9 end, binary_to_list(Expires)
+                ),
         ExpiresAt = binary_to_integer(Expires),
-        true = ExpiresAt >= 0 andalso ExpiresAt < (1 bsl 63),
-        {true, #{expires => ExpiresAt, key_id => hex_decode(Key), signature => base64:decode(Sig)}}
+        true = ExpiresAt < (1 bsl 63),
+        Signature = base64:decode(Sig),
+        true = base64:encode(Signature) =:= Sig,
+        {true, #{expires => ExpiresAt, key_id => hex_decode(Key), signature => Signature}}
     catch
         error:_ -> false
     end.
@@ -663,8 +673,25 @@ parse_freshness_entry(Entry) ->
 %% @private
 freshness_parameter(Part) ->
     case binary:split(Part, <<"=">>) of
-        [Name, Value] -> {string:trim(Name), string:trim(Value)};
-        [Name] -> {string:trim(Name), <<>>}
+        [Name, Value] -> {trim(Name), trim(Value)};
+        [Name] -> {trim(Name), <<>>}
+    end.
+
+%% @private
+%% Spaces and tabs are the whitespace of an HTTP field value
+trim(<<Char, Rest/binary>>) when Char =:= $\s; Char =:= $\t ->
+    trim(Rest);
+trim(Binary) ->
+    case Binary of
+        <<>> ->
+            <<>>;
+        _ ->
+            case binary:last(Binary) of
+                Char when Char =:= $\s; Char =:= $\t ->
+                    trim(binary:part(Binary, 0, byte_size(Binary) - 1));
+                _ ->
+                    Binary
+            end
     end.
 
 %% @private
