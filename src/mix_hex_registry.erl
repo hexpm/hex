@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (3e275ba), do not edit manually
+%% Vendored from hex_core v0.21.1 (094d538), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -35,6 +35,8 @@
     trusted_root_keys/2,
     update_key_lists/3,
     unpack_key_lists/2,
+    build_freshness/3,
+    check_freshness/4,
     sign_protobuf/2,
     sign_protobuf/4,
     sign_keys/3,
@@ -415,6 +417,50 @@ unpack_key_lists(#{intermediate := _, signing := _} = KeyLists, #{root_keys := R
         throw:{key_list_error, Reason} -> {error, Reason}
     end.
 
+%% @doc
+%% Builds the value of the `x-hex-freshness' response header for a payload
+%% hash, signed by the given freshness keys.
+%%
+%% `PayloadHash' is the SHA-256 of the `payload' of the `Signed' message in
+%% the response.
+-spec build_freshness(binary(), integer(), [signing_key()]) -> binary().
+build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
+    Signatures = signatures(
+        prefix(freshness), freshness_payload(ExpiresAt, PayloadHash), FreshnessKeys
+    ),
+    Freshness = #{expires_at => ExpiresAt, payload_hash => PayloadHash, signatures => Signatures},
+    base64:encode(mix_hex_pb_signed:encode_msg(Freshness, 'Freshness')).
+
+%% @doc
+%% Checks the `x-hex-freshness' header of a response against the freshness
+%% keys of the decoded signing key list.
+%%
+%% `Header' is the header value, or `undefined' for a response without the
+%% header. `PayloadHash' is the SHA-256 of the `payload' of the `Signed'
+%% message that the response is for. A signing key list without freshness
+%% keys turns the check off.
+%%
+%% Options:
+%%
+%%   * `now' - Unix time in seconds (default: the system time)
+%%
+%% Errors:
+%%
+%%   * `untrusted_freshness' - the header is missing, isn't signed by a
+%%     usable freshness key, or is for another payload
+%%   * `{freshness_expired, ExpiresAt}' - the header is expired
+-spec check_freshness(binary() | undefined, binary(), map(), #{now => integer()}) ->
+    ok | {error, untrusted_freshness | {freshness_expired, integer()}}.
+check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
+    case maps:get(freshness_keys, SigningKeys, []) of
+        [] ->
+            ok;
+        FreshnessKeys ->
+            Now = maps:get(now, Opts, erlang:system_time(second)),
+            Keys = usable_keys(FreshnessKeys),
+            verify_freshness(decode_freshness(Header), PayloadHash, Keys, Now)
+    end.
+
 %% @private
 encode_intermediate_keys(IntermediateKeys) ->
     mix_hex_pb_signed:encode_msg(IntermediateKeys, 'IntermediateKeys').
@@ -561,6 +607,38 @@ gunzip_and_verify_keys(Payload, KeyList, Keys) ->
         {ok, SignedKeys} -> decode_and_verify_signed_keys(SignedKeys, KeyList, Keys);
         {error, _} = Error -> Error
     end.
+
+%% @private
+decode_freshness(Header) when is_binary(Header) ->
+    try mix_hex_pb_signed:decode_msg(base64:decode(Header), 'Freshness') of
+        #{expires_at := ExpiresAt, payload_hash := PayloadHash} = Freshness when
+            is_integer(ExpiresAt), is_binary(PayloadHash)
+        ->
+            {ok, Freshness};
+        _ ->
+            error
+    catch
+        error:_ -> error
+    end;
+decode_freshness(_Header) ->
+    error.
+
+%% @private
+verify_freshness(error, _PayloadHash, _Keys, _Now) ->
+    {error, untrusted_freshness};
+verify_freshness({ok, Freshness}, PayloadHash, Keys, Now) ->
+    #{expires_at := ExpiresAt, payload_hash := SignedHash, signatures := Signatures} = Freshness,
+    Prefix = prefix(freshness),
+    Message = <<Prefix/binary, (freshness_payload(ExpiresAt, SignedHash))/binary>>,
+    case signed_by(Message, Signatures, Keys) andalso SignedHash =:= PayloadHash of
+        false -> {error, untrusted_freshness};
+        true when ExpiresAt =< Now -> {error, {freshness_expired, ExpiresAt}};
+        true -> ok
+    end.
+
+%% @private
+freshness_payload(ExpiresAt, PayloadHash) ->
+    <<ExpiresAt:64/signed-big, PayloadHash/binary>>.
 
 %% @private
 stored_key_lists(none, _MinVersion) ->
@@ -724,7 +802,8 @@ prefix(versions) -> <<"hex-registry-versions\n">>;
 prefix(package) -> <<"hex-registry-package\n">>;
 prefix(policy) -> <<"hex-registry-policy\n">>;
 prefix(intermediate_keys) -> <<"hex-registry-intermediate-keys\n">>;
-prefix(signing_keys) -> <<"hex-registry-signing-keys\n">>.
+prefix(signing_keys) -> <<"hex-registry-signing-keys\n">>;
+prefix(freshness) -> <<"hex-registry-freshness\n">>.
 
 %% @private
 rsa_sign_protobuf(Signed, none) ->
