@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
+%% Vendored from hex_core v0.21.1 (93c8828), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -43,6 +43,7 @@
     decode_and_verify_signatures/3,
     decode_and_verify_signed_keys/3,
     public_key_der/1,
+    public_key_algorithm/1,
     gunzip/2,
     decode_signed/1,
     decode_and_verify_signed/2,
@@ -57,7 +58,11 @@
     #'ECPrivateKey'{}
     | #{public_key := binary(), sign := fun((binary()) -> binary())}.
 -type key() :: #{
-    algorithm => 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | integer(),
+    algorithm =>
+        'KEY_ALGORITHM_UNSPECIFIED'
+        | 'KEY_ALGORITHM_ECDSA_P256_SHA256'
+        | 'KEY_ALGORITHM_ECDSA_P384_SHA384'
+        | integer(),
     public_key := binary(),
     status => 'KEY_STATUS_UNSPECIFIED' | 'KEY_ACTIVE' | 'KEY_RETIRING' | 'KEY_REVOKED' | integer(),
     retires_at => integer()
@@ -66,7 +71,10 @@
 -type key_list() :: intermediate_keys | signing_keys.
 -type key_lists() :: #{intermediate := binary(), signing := binary()}.
 -type key_lists_opts() :: #{
-    root_keys := [key()], min_version => non_neg_integer(), now => integer()
+    root_keys := [key()],
+    root_threshold => pos_integer(),
+    min_version => non_neg_integer(),
+    now => integer()
 }.
 -type key_list_error() ::
     untrusted_key_list
@@ -336,6 +344,8 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %% Options:
 %%
 %%   * `root_keys' - the root keys the client is configured with
+%%   * `root_threshold' - how many different trusted root keys have to sign
+%%     the intermediate key list, at least 1 (default: `1')
 %%   * `min_version' - the lowest version of the intermediate key list that
 %%     the client accepts (default: `0')
 %%   * `now' - Unix time in seconds (default: the system time)
@@ -354,7 +364,7 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %% Errors:
 %%
 %%   * `untrusted_key_list' - a list isn't signed by the keys trusted for
-%%     it, or can't be decoded
+%%     it, or by too few root keys, or can't be decoded
 %%   * `key_list_rollback' - a list has a lower version than the stored one,
 %%     or than `min_version'
 %%   * `key_list_conflict' - a list has the version of the stored one and
@@ -376,7 +386,10 @@ update_key_lists(
     Now = maps:get(now, Opts, erlang:system_time(second)),
     Stored = stored_key_lists(Stored0, MinVersion),
     try
-        Intermediate = newest_intermediate_keys(Fetched, Stored, RootKeys, MinVersion, Now),
+        Threshold = root_threshold(Opts),
+        Intermediate = newest_intermediate_keys(
+            Fetched, Stored, RootKeys, Threshold, MinVersion, Now
+        ),
         Signing = newest_signing_keys(Fetched, Stored, Intermediate, Now),
         Info = maps:merge(
             #{revoked => revoked(Stored, Intermediate, Signing)},
@@ -406,12 +419,16 @@ unpack_key_lists(#{intermediate := _, signing := _} = KeyLists, #{root_keys := R
         Version < maps:get(min_version, Opts, 0) andalso
             throw({key_list_error, key_list_rollback}),
         verify_key_list(
-            intermediate_keys, Intermediate, trusted_root_keys(RootKeys, IntermediateList), Now
+            intermediate_keys,
+            Intermediate,
+            trusted_root_keys(RootKeys, IntermediateList),
+            root_threshold(Opts),
+            Now
         ),
         Signing = decode_key_list(signing, KeyLists),
         #{list := SigningList} = Signing,
         IntermediateKeys = usable_keys(maps:get(intermediate_keys, IntermediateList, [])),
-        verify_key_list(signing_keys, Signing, IntermediateKeys, Now),
+        verify_key_list(signing_keys, Signing, IntermediateKeys, 1, Now),
         {ok, #{intermediate_keys => IntermediateList, signing_keys => SigningList}}
     catch
         throw:{key_list_error, Reason} -> {error, Reason}
@@ -573,11 +590,28 @@ decode_and_verify_signed_keys(SignedKeys, KeyList, Keys) ->
 -spec public_key_der(signing_key()) -> binary().
 public_key_der(#{public_key := PublicKey}) ->
     PublicKey;
-public_key_der(#'ECPrivateKey'{parameters = {namedCurve, ?'secp256r1'} = Parameters} = Key) ->
+public_key_der(#'ECPrivateKey'{parameters = {namedCurve, Curve} = Parameters} = Key) when
+    Curve =:= ?'secp256r1'; Curve =:= ?'secp384r1'
+->
     Point = #'ECPoint'{point = Key#'ECPrivateKey'.publicKey},
     {'SubjectPublicKeyInfo', Der, not_encrypted} =
         public_key:pem_entry_encode('SubjectPublicKeyInfo', {Point, Parameters}),
     Der.
+
+%% @doc
+%% Returns the algorithm of a DER-encoded SubjectPublicKeyInfo:
+%% `KEY_ALGORITHM_ECDSA_P256_SHA256' for a P-256 key and
+%% `KEY_ALGORITHM_ECDSA_P384_SHA384' for a P-384 key.
+-spec public_key_algorithm(binary()) ->
+    {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384'} | error.
+public_key_algorithm(PublicKey) ->
+    try public_key:pem_entry_decode({'SubjectPublicKeyInfo', PublicKey, not_encrypted}) of
+        {#'ECPoint'{}, {namedCurve, ?'secp256r1'}} -> {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256'};
+        {#'ECPoint'{}, {namedCurve, ?'secp384r1'}} -> {ok, 'KEY_ALGORITHM_ECDSA_P384_SHA384'};
+        _ -> error
+    catch
+        error:_ -> error
+    end.
 
 %% @private
 -spec sign(binary(), private_key()) -> binary().
@@ -747,7 +781,7 @@ stored_key_lists(#{intermediate := _, signing := _} = Stored, MinVersion) ->
 %% The list has to verify with the root keys that the stored list trusts and
 %% with the ones that it trusts itself, which is what unpack_key_lists/2
 %% checks once the list is stored.
-newest_intermediate_keys(Fetched, Stored, RootKeys, MinVersion, Now) ->
+newest_intermediate_keys(Fetched, Stored, RootKeys, Threshold, MinVersion, Now) ->
     #{payload := Payload, list := #{version := Version} = List} =
         Intermediate = decode_key_list(intermediate, Fetched),
     case Stored of
@@ -764,7 +798,7 @@ newest_intermediate_keys(Fetched, Stored, RootKeys, MinVersion, Now) ->
                 throw({key_list_error, key_list_conflict})
     end,
     Trusted = trusted_root_keys(trusted_root_keys(RootKeys, StoredList), List),
-    verify_key_list(intermediate_keys, Intermediate, Trusted, Now),
+    verify_key_list(intermediate_keys, Intermediate, Trusted, Threshold, Now),
     List.
 
 %% @private
@@ -798,10 +832,33 @@ newest_signing_keys(Fetched, Stored, IntermediateList, Now) ->
     List.
 
 %% @private
-verify_key_list(KeyList, #{list := #{expires_at := ExpiresAt}} = Decoded, Keys, Now) ->
-    signed_key_list(KeyList, Decoded, Keys) orelse throw({key_list_error, untrusted_key_list}),
+verify_key_list(KeyList, #{list := #{expires_at := ExpiresAt}} = Decoded, Keys, Threshold, Now) ->
+    signers(KeyList, Decoded, Keys) >= Threshold orelse
+        throw({key_list_error, untrusted_key_list}),
     ExpiresAt =< Now andalso throw({key_list_error, {key_list_expired, ExpiresAt}}),
     ok.
+
+%% @private
+%% A threshold below 1 would accept a list that no root key signed
+root_threshold(Opts) ->
+    case maps:get(root_threshold, Opts, 1) of
+        Threshold when is_integer(Threshold), Threshold >= 1 -> Threshold;
+        Other -> erlang:error({bad_root_threshold, Other})
+    end.
+
+%% @private
+%% How many different keys of `Keys' signed the list
+signers(KeyList, #{payload := Payload, signatures := Signatures}, Keys) ->
+    Prefix = prefix(KeyList),
+    Message = <<Prefix/binary, Payload/binary>>,
+    PublicKeys = lists:usort([PublicKey || #{public_key := PublicKey} <- Keys]),
+    length([
+        PublicKey
+     || PublicKey <- PublicKeys,
+        signed_by(
+            Message, Signatures, [Key || #{public_key := Other} = Key <- Keys, Other =:= PublicKey]
+        )
+    ]).
 
 %% @private
 signed_key_list(KeyList, #{payload := Payload, signatures := Signatures}, Keys) ->
@@ -907,7 +964,14 @@ signature(Message, Key) ->
     PublicKey = public_key_der(Key),
     KeyId = crypto:hash(sha256, PublicKey),
     Signature = ecdsa_sign(Message, Key),
-    case is_binary(Signature) andalso ecdsa_verify(Message, Signature, PublicKey) of
+    Verified =
+        case public_key_algorithm(PublicKey) of
+            {ok, Algorithm} when is_binary(Signature) ->
+                ecdsa_verify(Message, Signature, PublicKey, Algorithm);
+            _ ->
+                false
+        end,
+    case Verified of
         true -> #{key_id => KeyId, signature => Signature};
         false -> erlang:error({bad_signature, KeyId})
     end.
@@ -916,7 +980,9 @@ signature(Message, Key) ->
 ecdsa_sign(Message, #{sign := Sign}) ->
     Sign(Message);
 ecdsa_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp256r1'}} = Key) ->
-    public_key:sign(Message, sha256, Key).
+    public_key:sign(Message, sha256, Key);
+ecdsa_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp384r1'}} = Key) ->
+    public_key:sign(Message, sha384, Key).
 
 %% @private
 %% A message that can't be decoded gets the same error as one without a
@@ -958,18 +1024,32 @@ signed_by(Message, Signatures, Keys) ->
 valid_signature(
     Message,
     #{key_id := KeyId, signature := Signature},
-    #{algorithm := 'KEY_ALGORITHM_ECDSA_P256_SHA256', public_key := PublicKey}
-) when is_binary(KeyId), is_binary(Signature), is_binary(PublicKey) ->
-    KeyId =:= crypto:hash(sha256, PublicKey) andalso ecdsa_verify(Message, Signature, PublicKey);
+    #{algorithm := Algorithm, public_key := PublicKey}
+) when
+    is_binary(KeyId),
+    is_binary(Signature),
+    is_binary(PublicKey),
+    (Algorithm =:= 'KEY_ALGORITHM_ECDSA_P256_SHA256' orelse
+        Algorithm =:= 'KEY_ALGORITHM_ECDSA_P384_SHA384')
+->
+    KeyId =:= crypto:hash(sha256, PublicKey) andalso
+        ecdsa_verify(Message, Signature, PublicKey, Algorithm);
 valid_signature(_Message, _Signature, _Key) ->
     false.
 
 %% @private
-ecdsa_verify(Message, Signature, PublicKey) ->
+%% The key has to be on the curve of its algorithm
+ecdsa_verify(Message, Signature, PublicKey, Algorithm) ->
     try
         case public_key:pem_entry_decode({'SubjectPublicKeyInfo', PublicKey, not_encrypted}) of
-            {#'ECPoint'{}, {namedCurve, ?'secp256r1'}} = ECPublicKey ->
+            {#'ECPoint'{}, {namedCurve, ?'secp256r1'}} = ECPublicKey when
+                Algorithm =:= 'KEY_ALGORITHM_ECDSA_P256_SHA256'
+            ->
                 public_key:verify(Message, sha256, Signature, ECPublicKey);
+            {#'ECPoint'{}, {namedCurve, ?'secp384r1'}} = ECPublicKey when
+                Algorithm =:= 'KEY_ALGORITHM_ECDSA_P384_SHA384'
+            ->
+                public_key:verify(Message, sha384, Signature, ECPublicKey);
             _ ->
                 false
         end

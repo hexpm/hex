@@ -6,6 +6,7 @@
 
 * Exit `mix hex.info PACKAGE [VERSION]` with status 2 when the package or release doesn't exist, so scripts can tell it apart from other errors, which still exit with status 1
 * Add `--root-key PATH` to `mix hex.repo add` and `mix hex.repo set`. The registry of a repository with root keys is verified with the repository's key lists, which the root keys sign
+* Add `--root-threshold N` to `mix hex.repo add` and `mix hex.repo set`, the number of the repository's root keys that have to sign its intermediate key list
 
 ### Bug fixes
 

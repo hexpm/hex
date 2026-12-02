@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
+%% Vendored from hex_core v0.21.1 (93c8828), do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -48,7 +48,8 @@
 %% * `repo_public_key' - Public key used to verify the repository signature
 %%   (defaults to hexpm public key `https://hex.pm/docs/public_keys').
 %%
-%% * `repo_root_keys' - List of PEM-encoded root public keys. When set, registry
+%% * `repo_root_keys' - List of PEM-encoded root public keys, ECDSA P-256 or
+%%   P-384. When set, registry
 %%   resources are verified with the key lists in `repo_key_lists' and
 %%   `repo_public_key' isn't used (default: `undefined').
 %%
@@ -60,6 +61,9 @@
 %%   `http_etag' is for, as a `200' response of a repository with root keys
 %%   gave it in the `x-hex-payload-hash' entry of its headers. The freshness
 %%   header of a `304' response is checked against it (default: `undefined').
+%%
+%% * `repo_root_threshold' - How many different root keys of `repo_root_keys'
+%%   have to sign the intermediate key list (default: `1').
 %%
 %% * `repo_min_key_list_version' - The lowest version of the intermediate key
 %%   list that is accepted, from the repository and in `repo_key_lists'
@@ -143,6 +147,7 @@
     repo_public_key => binary(),
     repo_root_keys => [binary()] | undefined,
     repo_key_lists => #{intermediate := binary(), signing := binary()} | undefined,
+    repo_root_threshold => pos_integer(),
     repo_min_key_list_version => non_neg_integer(),
     repo_payload_hash => binary() | undefined,
     repo_url => binary(),
@@ -181,6 +186,7 @@ default_config() ->
         repo_public_key => ?HEXPM_PUBLIC_KEY,
         repo_root_keys => undefined,
         repo_key_lists => undefined,
+        repo_root_threshold => 1,
         repo_min_key_list_version => 0,
         repo_payload_hash => undefined,
         repo_url => <<"https://repo.hex.pm">>,
