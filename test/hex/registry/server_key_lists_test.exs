@@ -42,18 +42,53 @@ defmodule Hex.Registry.ServerKeyListsTest do
         Plug.Conn.resp(conn, 503, "")
 
       {etag, body} ->
-        respond(conn, etag, body)
+        status = if Plug.Conn.get_req_header(conn, "if-none-match") == [etag], do: 304, else: 200
+        Agent.update(requests, &[{{:status, conn.request_path}, status} | &1])
+        freshness = Agent.get(files, & &1[{:freshness, status, conn.request_path}])
+
+        conn
+        |> put_freshness_header(freshness)
+        |> respond(status, etag, body)
     end
   end
 
-  defp respond(conn, etag, body) do
-    if Plug.Conn.get_req_header(conn, "if-none-match") == [etag] do
-      Plug.Conn.resp(conn, 304, "")
-    else
-      conn
-      |> Plug.Conn.put_resp_header("etag", etag)
-      |> Plug.Conn.resp(200, body)
-    end
+  defp put_freshness_header(conn, nil), do: conn
+
+  defp put_freshness_header(conn, freshness),
+    do: Plug.Conn.put_resp_header(conn, "x-hex-freshness", freshness)
+
+  defp respond(conn, 304, _etag, _body), do: Plug.Conn.resp(conn, 304, "")
+
+  defp respond(conn, 200, etag, body) do
+    conn
+    |> Plug.Conn.put_resp_header("etag", etag)
+    |> Plug.Conn.resp(200, body)
+  end
+
+  # The statuses of the responses for `path`, oldest first
+  defp statuses(%{requests: requests}, path) do
+    Agent.get(requests, fn list ->
+      Enum.reverse(for {{:status, ^path}, status} <- list, do: status)
+    end)
+  end
+
+  defp payload_hash(%{files: files}, path) do
+    {_etag, body} = Agent.get(files, & &1[path])
+    {:ok, signed} = :mix_hex_registry.gunzip(body, :infinity)
+    %{payload: payload} = :mix_hex_registry.decode_signed(signed)
+    :crypto.hash(:sha256, payload)
+  end
+
+  # Sends a freshness header with the responses for `path` that have one of
+  # `statuses`. `opts` replaces the payload hash or the expiry time.
+  defp put_freshness(context, path, key, statuses \\ [200, 304], opts \\ []) do
+    hash = opts[:payload_hash] || payload_hash(context, path)
+    expires_at = opts[:expires_at] || System.system_time(:second) + 3600
+    header = :mix_hex_registry.build_freshness(hash, expires_at, [key])
+
+    Agent.update(context.files, fn files ->
+      Enum.reduce(statuses, files, &Map.put(&2, {:freshness, &1, path}, header))
+    end)
   end
 
   defp put_file(%{files: files}, path, body) do
@@ -110,7 +145,8 @@ defmodule Hex.Registry.ServerKeyListsTest do
     signing = %{
       version: version,
       expires_at: expires_at,
-      signing_keys: opts[:signing_keys] || [key(keys.signing)]
+      signing_keys: opts[:signing_keys] || [key(keys.signing)],
+      freshness_keys: opts[:freshness_keys] || []
     }
 
     %{
@@ -534,6 +570,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
       keys = cached_keys()
       refute {:versions, "acme", "bar"} in keys
       refute {:registry_etag, "acme", "bar"} in keys
+      refute {:registry_hash, "acme", "bar"} in keys
       refute {:versions, "acme:org", "baz"} in keys
       refute {:registry_etag, "acme:org", "baz"} in keys
       assert {:versions, "other", "qux"} in keys
@@ -661,5 +698,240 @@ defmodule Hex.Registry.ServerKeyListsTest do
       assert requests(context, "/keys/intermediate") == []
       assert requests(context, "/keys/signing") == []
     end)
+  end
+
+  describe "freshness" do
+    setup context do
+      freshness_key = generate_key()
+      put_key_lists(context, 1, freshness_keys: [key(freshness_key)])
+      {:ok, freshness_key: freshness_key}
+    end
+
+    defp cached(key) do
+      %{ets: tid} = :sys.get_state(Registry)
+      Map.get(Map.new(:ets.tab2list(tid)), key)
+    end
+
+    test "a fresh 200 stores the payload hash and a fresh 304 keeps the entry", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+      hash = Base.encode16(payload_hash(context, "/packages/foo"), case: :lower)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert cached({:registry_hash, "acme", "foo"}) == hash
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert statuses(context, "/packages/foo") == [200, 304]
+        assert cached({:registry_hash, "acme", "foo"}) == hash
+        refute_received {:mix_shell, :error, _}
+      end)
+    end
+
+    test "a fresh 200 stores the payload hash of a policy and a fresh 304 keeps it", context do
+      put_policy(context, "strict", context.keys.signing)
+      put_freshness(context, "/policies/strict", context.freshness_key)
+      hash = Base.encode16(payload_hash(context, "/policies/strict"), case: :lower)
+
+      open(fn ->
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+        assert cached({:policy_hash, "acme", "strict"}) == hash
+
+        reopen()
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+        assert statuses(context, "/policies/strict") == [200, 304]
+      end)
+    end
+
+    test "a 200 without the header is rejected", context do
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+        assert_raise Mix.Error,
+                     ~r"Failed to fetch record for acme/foo from registry: untrusted_freshness",
+                     fn -> Registry.versions("acme", "foo") end
+
+        assert statuses(context, "/packages/foo") == [200]
+        refute {:versions, "acme", "foo"} in cached_keys()
+      end)
+    end
+
+    test "a 200 without the header passes when the list has no freshness keys", context do
+      put_key_lists(context, 1)
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert statuses(context, "/packages/foo") == [200, 304]
+      end)
+    end
+
+    test "a 304 with a header for another payload drops the entry and fetches it again",
+         context do
+      put_package(context, "foo", ["1.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        other = :crypto.hash(:sha256, "other")
+        put_freshness(context, "/packages/foo", context.freshness_key, [304], payload_hash: other)
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        # One key list update, then the fetch again, then the fetch without an ETag
+        assert statuses(context, "/packages/foo") == [200, 304, 304, 200]
+        assert length(requests(context, "/keys/signing")) == 2
+        refute_received {:mix_shell, :error, _}
+      end)
+    end
+
+    test "a 304 and a 200 with a header for another payload fail without the cached entry",
+         context do
+      put_package(context, "foo", ["1.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        other = :crypto.hash(:sha256, "other")
+
+        put_freshness(context, "/packages/foo", context.freshness_key, [200, 304],
+          payload_hash: other
+        )
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+        assert_raise Mix.Error, ~r"acme/foo from registry: untrusted_freshness", fn ->
+          Registry.versions("acme", "foo")
+        end
+
+        assert statuses(context, "/packages/foo") == [200, 304, 304, 200]
+        refute {:versions, "acme", "foo"} in cached_keys()
+        refute {:registry_hash, "acme", "foo"} in cached_keys()
+      end)
+    end
+
+    test "a header signed by a new freshness key runs one key list update", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        new_key = generate_key()
+        put_key_lists(context, 2, freshness_keys: [key(context.freshness_key), key(new_key)])
+        put_package(context, "foo", ["1.0.0", "1.1.0"])
+        put_freshness(context, "/packages/foo", new_key)
+        put_package(context, "bar", ["2.0.0"])
+        put_freshness(context, "/packages/bar", new_key)
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}, {"acme", "bar"}])
+        assert versions("acme", "foo") == ["1.0.0", "1.1.0"]
+        assert versions("acme", "bar") == ["2.0.0"]
+
+        assert statuses(context, "/packages/foo") == [200, 200, 200]
+        assert length(requests(context, "/keys/signing")) == 2
+        refute_received {:mix_shell, :error, _}
+      end)
+    end
+
+    test "an expired header is rejected with the expiry time and the local time", context do
+      put_package(context, "foo", ["1.0.0"])
+      expires_at = System.system_time(:second) - 10
+
+      put_freshness(context, "/packages/foo", context.freshness_key, [200],
+        expires_at: expires_at
+      )
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+        assert_raise Mix.Error,
+                     ~r"Failed to fetch record for acme/foo from registry: freshness_expired, the freshness header of the response expired at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and the local time is \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+                     fn -> Registry.versions("acme", "foo") end
+
+        assert statuses(context, "/packages/foo") == [200]
+        refute {:versions, "acme", "foo"} in cached_keys()
+      end)
+    end
+
+    test "an expired header on a 304 is rejected and the cached entry isn't used", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        expires_at = System.system_time(:second) - 10
+
+        put_freshness(context, "/packages/foo", context.freshness_key, [304],
+          expires_at: expires_at
+        )
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+        assert_raise Mix.Error, ~r"acme/foo from registry: freshness_expired", fn ->
+          Registry.versions("acme", "foo")
+        end
+
+        assert statuses(context, "/packages/foo") == [200, 304]
+      end)
+    end
+
+    test "an entry cached without a payload hash is fetched without an ETag", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_policy(context, "strict", context.keys.signing)
+      put_freshness(context, "/packages/foo", context.freshness_key)
+      put_freshness(context, "/policies/strict", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert {:ok, _policy} = Registry.policy("acme", "strict")
+
+        :sys.replace_state(Registry, fn %{ets: tid} = state ->
+          :ets.delete(tid, {:registry_hash, "acme", "foo"})
+          :ets.delete(tid, {:policy_hash, "acme", "strict"})
+          %{state | dirty: true}
+        end)
+
+        reopen()
+        assert cached({:registry_etag, "acme", "foo"})
+        refute cached({:registry_hash, "acme", "foo"})
+
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert {:ok, _policy} = Registry.policy("acme", "strict")
+
+        assert statuses(context, "/packages/foo") == [200, 200]
+        assert statuses(context, "/policies/strict") == [200, 200]
+        assert cached({:registry_hash, "acme", "foo"})
+        assert cached({:policy_hash, "acme", "strict"})
+      end)
+    end
   end
 end
