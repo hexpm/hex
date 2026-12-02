@@ -37,6 +37,12 @@ defmodule Mix.Tasks.Hex.Repo do
 
     * `--public-key PATH` - Path to public key used to verify the registry (optional).
 
+    * `--root-key PATH` - Path to a root public key of the repository. The registry is then
+      verified with the repository's key lists, which the root keys sign, instead of with
+      a single public key. Can be given more than once. Can't be combined with `--public-key`
+      or `--fetch-public-key`. An organization repository (`NAME:ORGANIZATION`) uses the root
+      keys of the repository `NAME` (optional).
+
     * `--auth-key KEY` - Key used to authenticate HTTP requests to repository (optional).
       Hex.pm organization repositories (`hexpm:ORGANIZATION`) don't use it, authenticate
       to them with `mix hex.organization auth ORGANIZATION --key KEY` instead. The `hexpm`
@@ -58,6 +64,7 @@ defmodule Mix.Tasks.Hex.Repo do
 
       $ mix hex.repo set NAME --url URL
       $ mix hex.repo set NAME --public-key PATH
+      $ mix hex.repo set NAME --root-key PATH
       $ mix hex.repo set NAME --auth-key KEY
       $ mix hex.repo set NAME --oauth-exchange
       $ mix hex.repo set NAME --no-oauth-exchange
@@ -80,6 +87,7 @@ defmodule Mix.Tasks.Hex.Repo do
 
   @add_switches [
     public_key: :string,
+    root_key: :keep,
     auth_key: :string,
     fetch_public_key: :string,
     oauth_exchange: :boolean,
@@ -88,6 +96,7 @@ defmodule Mix.Tasks.Hex.Repo do
   @set_switches [
     url: :string,
     public_key: :string,
+    root_key: :keep,
     auth_key: :string,
     oauth_exchange: :boolean,
     oauth_exchange_url: :string
@@ -95,6 +104,7 @@ defmodule Mix.Tasks.Hex.Repo do
   @show_switches [
     url: :boolean,
     public_key: :boolean,
+    root_key: :boolean,
     auth_key: :boolean,
     oauth_exchange: :boolean,
     oauth_exchange_url: :boolean
@@ -154,6 +164,7 @@ defmodule Mix.Tasks.Hex.Repo do
 
   defp add(name, url, opts) do
     check_auth_key(name, url, opts)
+    {root_keys, opts} = read_root_keys(name, opts, [:public_key, :fetch_public_key])
     # Default oauth_exchange to true for hexpm/repo.hex.pm, false for others
     default_oauth_exchange = name == "hexpm"
     oauth_exchange = Keyword.get(opts, :oauth_exchange, default_oauth_exchange)
@@ -172,6 +183,7 @@ defmodule Mix.Tasks.Hex.Repo do
       %{
         url: url,
         public_key: nil,
+        root_keys: nil,
         fetch_public_key: nil,
         auth_key: nil,
         oauth_exchange: oauth_exchange,
@@ -180,6 +192,7 @@ defmodule Mix.Tasks.Hex.Repo do
       }
       |> Map.merge(Map.new(opts))
       |> Map.put(:public_key, public_key)
+      |> Map.put(:root_keys, root_keys)
 
     Hex.State.fetch!(:repos)
     |> Map.put(name, repo)
@@ -188,12 +201,18 @@ defmodule Mix.Tasks.Hex.Repo do
 
   defp set(name, opts) do
     check_auth_key(name, opts[:url] || get_in(Hex.State.fetch!(:repos), [name, :url]), opts)
+    {root_keys, opts} = read_root_keys(name, opts, [:public_key])
 
     opts =
-      if public_key = opts[:public_key] do
-        Keyword.put(opts, :public_key, read_public_key(public_key))
-      else
-        opts
+      cond do
+        root_keys ->
+          Keyword.merge(opts, root_keys: root_keys, public_key: nil)
+
+        public_key = opts[:public_key] ->
+          Keyword.merge(opts, public_key: read_public_key(public_key), root_keys: nil)
+
+        true ->
+          opts
       end
 
     Hex.State.fetch!(:repos)
@@ -228,7 +247,7 @@ defmodule Mix.Tasks.Hex.Repo do
   end
 
   defp list() do
-    header = ["Name", "URL", "Public key", "Auth key"]
+    header = ["Name", "URL", "Public key", "Root keys", "Auth key"]
 
     values =
       Enum.map(Hex.State.fetch!(:repos), fn {name, config} ->
@@ -236,6 +255,7 @@ defmodule Mix.Tasks.Hex.Repo do
           name,
           config[:url],
           show_public_key(config[:public_key]),
+          show_root_keys(config[:root_keys]),
           config[:auth_key]
         ]
       end)
@@ -270,6 +290,49 @@ defmodule Mix.Tasks.Hex.Repo do
       Public keys must be valid and be in the PEM format.
       """)
   end
+
+  # A repository has either root keys or a single public key
+  defp read_root_keys(name, opts, exclusive) do
+    {paths, opts} = Keyword.pop_values(opts, :root_key)
+
+    cond do
+      paths == [] ->
+        {nil, opts}
+
+      match?([_repo, _organization], String.split(name, ":", parts: 2)) ->
+        [repo, _organization] = String.split(name, ":", parts: 2)
+
+        Mix.raise(
+          "Hex verifies an organization repository with the root keys of its repository. " <>
+            "Set them with `mix hex.repo set #{repo} --root-key PATH` instead"
+        )
+
+      option = Enum.find(exclusive, &opts[&1]) ->
+        option = String.replace(Atom.to_string(option), "_", "-")
+        Mix.raise("--root-key can't be combined with --#{option}")
+
+      true ->
+        {Enum.uniq(Enum.map(paths, &read_root_key/1)), opts}
+    end
+  end
+
+  defp read_root_key(path) do
+    key =
+      path
+      |> Path.expand()
+      |> File.read!()
+
+    case decode_public_key(key) do
+      {{:ECPoint, _point}, {:namedCurve, {1, 2, 840, 10045, 3, 1, 7}}} ->
+        key
+
+      _other ->
+        Mix.raise("Root key #{path} isn't an ECDSA P-256 public key")
+    end
+  end
+
+  defp show_root_keys(nil), do: nil
+  defp show_root_keys(root_keys), do: Enum.map_join(root_keys, ", ", &show_public_key/1)
 
   defp show_public_key(nil), do: nil
 
@@ -312,6 +375,13 @@ defmodule Mix.Tasks.Hex.Repo do
     end
   end
 
+  defp show(name, [{:root_key, _} | _]) do
+    case Map.fetch(Hex.State.fetch!(:repos), name) do
+      {:ok, config} -> Hex.Shell.info(Enum.join(config[:root_keys] || [], "\n"))
+      :error -> Mix.raise("Config does not contain repo #{name}")
+    end
+  end
+
   defp show(name, [{key, _} | _]) do
     case Map.fetch(Hex.State.fetch!(:repos), name) do
       {:ok, config} ->
@@ -327,8 +397,17 @@ defmodule Mix.Tasks.Hex.Repo do
   defp show(name, []) do
     case Map.fetch(Hex.State.fetch!(:repos), name) do
       {:ok, repo} ->
-        header = ["URL", "Public key", "Auth key"]
-        rows = [[repo.url, show_public_key(repo.public_key), repo.auth_key]]
+        header = ["URL", "Public key", "Root keys", "Auth key"]
+
+        rows = [
+          [
+            repo.url,
+            show_public_key(repo.public_key),
+            show_root_keys(repo[:root_keys]),
+            repo.auth_key
+          ]
+        ]
+
         Mix.Tasks.Hex.print_table(header, rows)
 
       :error ->

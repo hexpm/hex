@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (10707bf), do not edit manually
+%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
 
 %% @doc
 %% HTTP contract.
@@ -7,7 +7,7 @@
 -ifdef(TEST).
 -export([user_agent/1]).
 -endif.
--include_lib("mix_hex_core.hrl").
+-include("mix_hex_core.hrl").
 
 -type method() :: get | post | put | patch | delete.
 -type status() :: non_neg_integer().

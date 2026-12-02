@@ -66,12 +66,18 @@ defmodule Hex.Repo do
     {repo, trusted} = put_organization_url(repo, origin, name)
 
     repo
+    |> put_root_keys(Map.get(source, :root_keys))
     |> Map.put(:public_key, public_key)
     |> Map.put(:auth_key, auth_key)
     |> Map.put(:oauth_exchange, oauth_exchange)
     |> Map.put(:oauth_exchange_url, oauth_exchange_url)
     |> Map.put(:trusted, trusted)
   end
+
+  # An organization's repository is verified with the root keys of the
+  # repository it takes its config from
+  defp put_root_keys(repo, nil), do: Map.delete(repo, :root_keys)
+  defp put_root_keys(repo, root_keys), do: Map.put(repo, :root_keys, root_keys)
 
   # build_url appends "/repos/<org>" via :repo_organization. A missing URL, or
   # the URL of a repository the organization's is derived from, with or
@@ -285,19 +291,46 @@ defmodule Hex.Repo do
   defp merge_values(:undefined, right), do: right
   defp merge_values(left, _right), do: left
 
-  def get_package(repo, package, etag) do
+  def get_package(repo, package, etag, key_lists) do
     repo_config = get_repo(repo)
-    config = build_hex_core_config(repo_config, repo, etag)
+    config = build_hex_core_config(repo_config, repo, etag) |> put_key_lists(key_lists)
 
     Hex.Auth.with_repo(config, &:mix_hex_repo.get_package(&1, package), optional: true)
   end
 
-  def get_policy(repo, name, etag) do
+  def get_policy(repo, name, etag, key_lists) do
     repo_config = get_repo(repo)
-    config = build_hex_core_config(repo_config, repo, etag)
+    config = build_hex_core_config(repo_config, repo, etag) |> put_key_lists(key_lists)
 
     Hex.Auth.with_repo(config, &:mix_hex_repo.get_policy(&1, name), optional: true)
   end
+
+  @doc """
+  Returns the root keys that the registry of `repo` is verified with, sorted,
+  or `nil` when it's verified with a single public key or not at all.
+  """
+  def root_keys(repo) do
+    with false <- Hex.State.fetch!(:unsafe_registry),
+         {:ok, %{root_keys: [_ | _] = root_keys}} <- fetch_repo(repo) do
+      Enum.sort(root_keys)
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Fetches the key lists of `repo` and checks them against its root keys and
+  the stored `key_lists`, the result of an earlier call or `nil`.
+  """
+  def update_key_lists(repo, key_lists) do
+    get_repo(repo)
+    |> build_hex_core_config(repo)
+    |> put_key_lists(key_lists)
+    |> :mix_hex_repo.update_key_lists()
+  end
+
+  defp put_key_lists(config, nil), do: config
+  defp put_key_lists(config, key_lists), do: %{config | repo_key_lists: key_lists}
 
   def get_docs(repo, package, version) do
     repo_config = get_repo(repo)
@@ -413,6 +446,7 @@ defmodule Hex.Repo do
         repo_organization: Map.get(repo_config, :repo_organization, :undefined),
         repo_url: repo_config.url,
         repo_public_key: Map.get(repo_config, :public_key),
+        repo_root_keys: Map.get(repo_config, :root_keys) || :undefined,
         repo_verify: !unsafe_registry,
         repo_verify_origin: !no_verify_repo_origin,
         trusted: Map.get(repo_config, :trusted, false),

@@ -271,6 +271,178 @@ defmodule Mix.Tasks.Hex.RepoTest do
     end)
   end
 
+  defp write_root_key(path) do
+    {:ECPrivateKey, _, _, parameters, point, _} =
+      :public_key.generate_key({:namedCurve, :secp256r1})
+
+    entry = :public_key.pem_entry_encode(:SubjectPublicKeyInfo, {{:ECPoint, point}, parameters})
+    pem = :public_key.pem_encode([entry])
+    File.write!(path, pem)
+    pem
+  end
+
+  describe "root keys" do
+    test "add with --root-key configures the repo with root keys" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+
+        Mix.Tasks.Hex.Repo.run(
+          ~w(add reponame url --root-key root1.pem --root-key root2.pem --root-key root1.pem)
+        )
+
+        assert %{url: "url", root_keys: [^root1, ^root2]} = repo = Hex.Repo.get_repo("reponame")
+        assert repo.public_key == nil
+
+        assert %{root_keys: [^root1, ^root2], public_key: nil} =
+                 repo = Hex.Config.read()[:"$repos"]["reponame"]
+
+        refute Map.has_key?(repo, :root_key)
+
+        assert Hex.Repo.root_keys("reponame") == Enum.sort([root1, root2])
+        assert Hex.Repo.root_keys("reponame:org") == Enum.sort([root1, root2])
+        assert Hex.Repo.root_keys("hexpm") == nil
+
+        Hex.State.put(:unsafe_registry, true)
+        assert Hex.Repo.root_keys("reponame") == nil
+      end)
+    end
+
+    test "an organization repository takes the root keys of its repository" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root = write_root_key("root.pem")
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root.pem))
+        Mix.Tasks.Hex.Repo.run(~w(add reponame:org url))
+
+        assert %{root_keys: [^root], repo_organization: "org"} = Hex.Repo.get_repo("reponame:org")
+        refute Map.has_key?(Hex.Config.read()[:"$repos"]["reponame:org"], :root_keys)
+      end)
+    end
+
+    test "--root-key can't be combined with a public key" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        write_root_key("root.pem")
+        File.write!("public_key.pem", @public_key)
+
+        assert_raise Mix.Error, "--root-key can't be combined with --public-key", fn ->
+          Mix.Tasks.Hex.Repo.run(
+            ~w(add reponame url --root-key root.pem --public-key public_key.pem)
+          )
+        end
+
+        assert_raise Mix.Error, "--root-key can't be combined with --fetch-public-key", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root.pem --fetch-public-key abc))
+        end
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url))
+
+        assert_raise Mix.Error, "--root-key can't be combined with --public-key", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root.pem --public-key public_key.pem))
+        end
+      end)
+    end
+
+    test "--root-key is refused for an organization repository" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        write_root_key("root.pem")
+        File.write!("public_key.pem", @public_key)
+        message = ~r"Set them with `mix hex.repo set reponame --root-key PATH` instead"
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame:org url --root-key root.pem))
+        end
+
+        refute Map.has_key?(Hex.State.fetch!(:repos), "reponame:org")
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame:org url --public-key public_key.pem))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame:org --root-key root.pem))
+        end
+
+        assert Hex.Repo.get_repo("reponame:org").public_key == @public_key
+        assert Hex.Config.read()[:"$repos"]["reponame:org"].public_key == @public_key
+      end)
+    end
+
+    test "a root key has to be an ECDSA P-256 public key" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        File.write!("public_key.pem", @public_key)
+        File.write!("foo.pem", "INVALID PUBLIC KEY")
+
+        assert_raise Mix.Error, "Root key public_key.pem isn't an ECDSA P-256 public key", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key public_key.pem))
+        end
+
+        assert_raise Mix.Error, ~r"Could not decode public key", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key foo.pem))
+        end
+      end)
+    end
+
+    test "set replaces a public key with root keys and root keys with a public key" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root = write_root_key("root.pem")
+        File.write!("public_key.pem", @public_key)
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --public-key public_key.pem))
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root.pem))
+        assert %{root_keys: [^root], public_key: nil} = Hex.Repo.get_repo("reponame")
+        assert %{root_keys: [^root], public_key: nil} = Hex.Config.read()[:"$repos"]["reponame"]
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --public-key public_key.pem))
+        assert %{root_keys: nil, public_key: @public_key} = Hex.Repo.get_repo("reponame")
+
+        assert %{root_keys: nil, public_key: @public_key} =
+                 Hex.Config.read()[:"$repos"]["reponame"]
+      end)
+    end
+
+    test "show and list print the fingerprints of the root keys" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+        Hex.Stdlib.ensure_application!(:ssh)
+        fingerprint1 = List.to_string(:mix_hex_repo.fingerprint(root1))
+        fingerprint2 = List.to_string(:mix_hex_repo.fingerprint(root2))
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root1.pem --root-key root2.pem))
+        flush()
+
+        Mix.Tasks.Hex.Repo.run(["show", "reponame"])
+        assert_received {:mix_shell, :info, [headers]}
+        assert_received {:mix_shell, :info, [config]}
+        assert headers =~ ~r{URL.*Public key.*Root keys.*Auth key}
+        assert config =~ "#{fingerprint1}, #{fingerprint2}"
+
+        Mix.Tasks.Hex.Repo.run(["list"])
+        assert_received {:mix_shell, :info, [headers]}
+        assert headers =~ ~r{Name.*URL.*Public key.*Root keys.*Auth key}
+        assert {:messages, messages} = Process.info(self(), :messages)
+        assert Enum.any?(messages, &match?({:mix_shell, :info, [row]} when is_binary(row), &1))
+
+        assert Enum.any?(messages, fn {:mix_shell, :info, [row]} ->
+                 row =~ "reponame" and row =~ "#{fingerprint1}, #{fingerprint2}"
+               end)
+
+        flush()
+        Mix.Tasks.Hex.Repo.run(["show", "reponame", "--root-key"])
+        assert_received {:mix_shell, :info, [pems]}
+        assert pems == root1 <> "\n" <> root2
+      end)
+    end
+  end
+
   test "show raises an error when called with non-existant repo name" do
     in_tmp(fn ->
       Hex.State.put(:config_home, File.cwd!())
