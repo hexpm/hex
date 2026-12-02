@@ -66,7 +66,7 @@ defmodule Hex.Repo do
     {repo, trusted} = put_organization_url(repo, origin, name)
 
     repo
-    |> put_root_keys(Map.get(source, :root_keys))
+    |> put_root_keys(Map.get(source, :root_keys), Map.get(source, :root_threshold))
     |> Map.put(:public_key, public_key)
     |> Map.put(:auth_key, auth_key)
     |> Map.put(:oauth_exchange, oauth_exchange)
@@ -75,9 +75,14 @@ defmodule Hex.Repo do
   end
 
   # An organization's repository is verified with the root keys of the
-  # repository it takes its config from
-  defp put_root_keys(repo, nil), do: Map.delete(repo, :root_keys)
-  defp put_root_keys(repo, root_keys), do: Map.put(repo, :root_keys, root_keys)
+  # repository it takes its config from, and with its threshold
+  defp put_root_keys(repo, nil, _threshold), do: Map.drop(repo, [:root_keys, :root_threshold])
+
+  defp put_root_keys(repo, root_keys, nil),
+    do: repo |> Map.put(:root_keys, root_keys) |> Map.delete(:root_threshold)
+
+  defp put_root_keys(repo, root_keys, threshold),
+    do: Map.merge(repo, %{root_keys: root_keys, root_threshold: threshold})
 
   # build_url appends "/repos/<org>" via :repo_organization. A missing URL, or
   # the URL of a repository the organization's is derived from, with or
@@ -314,17 +319,25 @@ defmodule Hex.Repo do
   end
 
   @doc """
-  Returns the root keys that the registry of `repo` is verified with, sorted,
-  or `nil` when it's verified with a single public key or not at all.
+  Returns what the key lists of `repo` are verified with: its root keys,
+  sorted, and how many of them have to sign the intermediate key list.
+  Returns `nil` when the registry is verified with a single public key or not
+  at all.
   """
-  def root_keys(repo) do
+  def root_trust(repo) do
     with false <- Hex.State.fetch!(:unsafe_registry),
-         {:ok, %{root_keys: [_ | _] = root_keys}} <- fetch_repo(repo) do
-      Enum.sort(root_keys)
+         {:ok, %{root_keys: [_ | _] = root_keys} = config} <- fetch_repo(repo) do
+      {Enum.sort(root_keys), root_threshold(config)}
     else
       _ -> nil
     end
   end
+
+  @doc """
+  Returns how many root keys of the repository with the given config have to
+  sign its intermediate key list.
+  """
+  def root_threshold(repo_config), do: Map.get(repo_config, :root_threshold) || 1
 
   @doc """
   Fetches the key lists of `repo` and checks them against its root keys and
@@ -459,6 +472,7 @@ defmodule Hex.Repo do
         repo_url: repo_config.url,
         repo_public_key: Map.get(repo_config, :public_key),
         repo_root_keys: Map.get(repo_config, :root_keys) || :undefined,
+        repo_root_threshold: root_threshold(repo_config),
         repo_verify: !unsafe_registry,
         repo_verify_origin: !no_verify_repo_origin,
         trusted: Map.get(repo_config, :trusted, false),

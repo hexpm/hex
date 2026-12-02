@@ -157,7 +157,11 @@ defmodule Hex.Registry.ServerKeyListsTest do
     }
 
     %{
-      intermediate: :mix_hex_registry.build_intermediate_keys(intermediate, [keys.root]),
+      intermediate:
+        :mix_hex_registry.build_intermediate_keys(
+          intermediate,
+          opts[:root_signers] || [keys.root]
+        ),
       signing: :mix_hex_registry.build_signing_keys(signing, [keys.intermediate])
     }
   end
@@ -171,7 +175,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
       |> Map.merge(%{updated_at: System.system_time(:second) - @day - 1, expires_at: expires_at})
 
     :sys.replace_state(Registry, fn %{ets: tid} = state ->
-      :ets.insert(tid, {{:key_lists, [root_pem(context.keys.root)]}, entry})
+      :ets.insert(tid, {{:key_lists, {[root_pem(context.keys.root)], 1}}, entry})
       state
     end)
   end
@@ -705,6 +709,120 @@ defmodule Hex.Registry.ServerKeyListsTest do
       assert requests(context, "/keys/intermediate") == []
       assert requests(context, "/keys/signing") == []
     end)
+  end
+
+  describe "root threshold" do
+    setup do
+      other_root = generate_key()
+
+      Hex.State.update!(:repos, fn repos ->
+        update_in(repos["acme"], fn repo ->
+          root_keys = repo.root_keys ++ [root_pem(other_root)]
+          Map.merge(repo, %{root_keys: root_keys, root_threshold: 2})
+        end)
+      end)
+
+      {:ok, other_root: other_root}
+    end
+
+    # Serves key lists that list both root keys and that `signers` signed
+    defp put_key_lists_signed_by(context, signers) do
+      put_key_lists(context, 1,
+        root_keys: [key(context.keys.root), key(context.other_root)],
+        root_signers: signers
+      )
+    end
+
+    test "an intermediate key list signed by one of two required root keys is rejected",
+         context do
+      put_key_lists_signed_by(context, [context.keys.root])
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert_raise Mix.Error,
+                     ~r"Failed to update the registry key lists of repository acme: untrusted_key_list",
+                     fn -> Registry.prefetch([{"acme", "foo"}]) end
+
+        assert requests(context, "/packages/foo") == []
+      end)
+    end
+
+    test "an intermediate key list signed by both required root keys verifies a package",
+         context do
+      put_key_lists_signed_by(context, [context.keys.root, context.other_root])
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        refute_received {:mix_shell, :error, _}
+      end)
+    end
+
+    test "a changed threshold drops the cached entries of the repository", context do
+      put_key_lists_signed_by(context, [context.keys.root, context.other_root])
+      put_package(context, "foo", ["1.0.0"])
+      Hex.State.update!(:repos, &put_in(&1["acme"].root_threshold, 1))
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        Hex.State.update!(:repos, &put_in(&1["acme"].root_threshold, 2))
+        Hex.State.put(:offline, true)
+        reopen()
+
+        assert_raise Mix.Error, ~r"package acme/foo is not cached locally", fn ->
+          Registry.prefetch([{"acme", "foo"}])
+        end
+
+        refute {:versions, "acme", "foo"} in cached_keys()
+      end)
+    end
+
+    test "an organization repository uses the threshold of its repository", context do
+      put_key_lists_signed_by(context, [context.keys.root])
+
+      put_package(
+        context,
+        "/repos/org/packages/baz",
+        "org",
+        "baz",
+        ["3.0.0"],
+        context.keys.signing
+      )
+
+      open(fn ->
+        assert_raise Mix.Error, ~r"repository acme: untrusted_key_list", fn ->
+          Registry.prefetch([{"acme:org", "baz"}])
+        end
+
+        put_key_lists_signed_by(context, [context.keys.root, context.other_root])
+        reopen()
+        assert :ok = Registry.prefetch([{"acme:org", "baz"}])
+        assert versions("acme:org", "baz") == ["3.0.0"]
+      end)
+    end
+
+    test "key lists stored for a lower threshold aren't used for a higher one", context do
+      put_key_lists_signed_by(context, [context.keys.root])
+      put_package(context, "foo", ["1.0.0"])
+      acme = Hex.State.fetch!(:repos)["acme"]
+      put_repo("lenient", %{acme | root_threshold: 1})
+
+      open(fn ->
+        put_package(context, "/packages/foo", "lenient", "foo", ["1.0.0"], context.keys.signing)
+        assert :ok = Registry.prefetch([{"lenient", "foo"}])
+        assert versions("lenient", "foo") == ["1.0.0"]
+
+        assert_raise Mix.Error,
+                     ~r"Failed to update the registry key lists of repository acme: untrusted_key_list",
+                     fn -> Registry.prefetch([{"acme", "foo"}]) end
+
+        assert [{_root_keys, 1}] = for({:key_lists, trust} <- cached_keys(), do: trust)
+        assert length(requests(context, "/keys/intermediate")) == 2
+      end)
+    end
   end
 
   describe "freshness" do

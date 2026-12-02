@@ -277,8 +277,8 @@ defmodule Hex.Registry.Server do
       # The packages and policies whose registry file was rejected, with the
       # message that a lookup of them fails with
       rejected: %{},
-      # The sets of root keys whose key lists were updated since the registry
-      # was opened
+      # The root keys and thresholds whose key lists were updated since the
+      # registry was opened
       key_lists_updated: MapSet.new(),
       # The policies that were returned to a caller since the registry was
       # opened
@@ -711,9 +711,9 @@ defmodule Hex.Registry.Server do
   defp repo_marker(repo) do
     url = Hex.Repo.get_repo(repo).url
 
-    case Hex.Repo.root_keys(repo) do
+    case Hex.Repo.root_trust(repo) do
       nil -> url
-      root_keys -> {url, root_keys}
+      root_trust -> {url, root_trust}
     end
   end
 
@@ -811,7 +811,7 @@ defmodule Hex.Registry.Server do
     etag = lookup(tid, etag_key)
     payload_hash = lookup(tid, hash_key)
 
-    if payload_hash == nil and Hex.Repo.root_keys(repo) != nil do
+    if payload_hash == nil and Hex.Repo.root_trust(repo) != nil do
       {nil, nil}
     else
       {etag, payload_hash}
@@ -833,7 +833,7 @@ defmodule Hex.Registry.Server do
   defp check_result({_kind, repo, _name} = ref, result, state) do
     {request, requests} = Map.pop(state.requests, ref, %{etag: nil, key_lists: nil})
     state = %{state | requests: requests}
-    root_keys = Hex.Repo.root_keys(repo)
+    root_trust = Hex.Repo.root_trust(repo)
 
     untrusted? =
       result in [{:error, :untrusted_signature}, {:error, :untrusted_freshness}]
@@ -842,14 +842,14 @@ defmodule Hex.Registry.Server do
       match?({:ok, {304, _, _}}, result) and request.etag != nil and not cached?(ref, state) ->
         {:refetch, state}
 
-      root_keys == nil ->
+      root_trust == nil ->
         {:ok, state}
 
       request.key_lists != key_lists(repo, state) and (untrusted? or verified?(result)) ->
         {:refetch, state}
 
-      untrusted? and root_keys not in state.key_lists_updated ->
-        case update_key_lists(repo, root_keys, state) do
+      untrusted? and root_trust not in state.key_lists_updated ->
+        case update_key_lists(repo, root_trust, state) do
           {:ok, state} -> {:refetch, state}
           {:error, message, state} -> {:ok, reject(ref, message, state)}
         end
@@ -928,11 +928,11 @@ defmodule Hex.Registry.Server do
     |> Enum.map(fn {repo, _name} -> repo end)
     |> Enum.uniq()
     |> Enum.reduce_while({:ok, state}, fn repo, {:ok, state} ->
-      root_keys = Hex.Repo.root_keys(repo)
+      root_trust = Hex.Repo.root_trust(repo)
 
-      if root_keys && root_keys not in state.key_lists_updated &&
-           key_lists_need_update?(root_keys, state) do
-        case update_key_lists(repo, root_keys, state) do
+      if root_trust && root_trust not in state.key_lists_updated &&
+           key_lists_need_update?(root_trust, state) do
+        case update_key_lists(repo, root_trust, state) do
           {:ok, state} -> {:cont, {:ok, state}}
           {:error, message, state} -> {:halt, {:error, message, state}}
         end
@@ -942,29 +942,30 @@ defmodule Hex.Registry.Server do
     end)
   end
 
-  defp key_lists_need_update?(root_keys, %{ets: tid}) do
+  defp key_lists_need_update?(root_trust, %{ets: tid}) do
     now = System.system_time(:second)
 
-    case lookup(tid, {:key_lists, root_keys}) do
+    case lookup(tid, {:key_lists, root_trust}) do
       nil -> true
       stored -> now - stored.updated_at > @key_lists_max_age or stored.expires_at <= now
     end
   end
 
-  # The key lists are stored per set of root keys, so a repository and its
-  # organization repositories share them
+  # The key lists are stored per set of root keys and threshold, so a
+  # repository and its organization repositories share them, and a repository
+  # with a higher threshold never starts from lists that met a lower one
   defp key_lists(repo, %{ets: tid}) do
-    with root_keys when root_keys != nil <- Hex.Repo.root_keys(repo),
-         %{} = stored <- lookup(tid, {:key_lists, root_keys}) do
+    with root_trust when root_trust != nil <- Hex.Repo.root_trust(repo),
+         %{} = stored <- lookup(tid, {:key_lists, root_trust}) do
       Map.take(stored, [:intermediate, :signing])
     else
       _ -> nil
     end
   end
 
-  defp update_key_lists(repo, root_keys, %{ets: tid} = state) do
-    state = %{state | key_lists_updated: MapSet.put(state.key_lists_updated, root_keys)}
-    stored = lookup(tid, {:key_lists, root_keys})
+  defp update_key_lists(repo, root_trust, %{ets: tid} = state) do
+    state = %{state | key_lists_updated: MapSet.put(state.key_lists_updated, root_trust)}
+    stored = lookup(tid, {:key_lists, root_trust})
     updated_at = System.system_time(:second)
     # The key lists of an organization's repository are the ones of the
     # repository it belongs to
@@ -974,9 +975,9 @@ defmodule Hex.Registry.Server do
       {:ok, key_lists, info} ->
         expires_at = key_lists_expires_at(key_lists)
         entry = Map.merge(key_lists, %{updated_at: updated_at, expires_at: expires_at})
-        :ets.insert(tid, {{:key_lists, root_keys}, entry})
+        :ets.insert(tid, {{:key_lists, root_trust}, entry})
         state = %{state | dirty: true}
-        state = if info.revoked, do: revoke_cached_entries(root_keys, state), else: state
+        state = if info.revoked, do: revoke_cached_entries(root_trust, state), else: state
         if info.root_keys_retiring, do: warn_root_keys_retiring(repo, info.retires_at)
         {:ok, state}
 
@@ -1014,19 +1015,19 @@ defmodule Hex.Registry.Server do
   # The key lists and the cache without the dropped entries are written at
   # once, so a command that fails later doesn't leave the entries and the
   # lists that trust them for the next one
-  defp revoke_cached_entries(root_keys, state) do
-    state = drop_cached_entries(root_keys, state)
+  defp revoke_cached_entries(root_trust, state) do
+    state = drop_cached_entries(root_trust, state)
     write_cache(state.ets, state.path)
     state
   end
 
   # A key that signed cached entries was revoked, so the entries of every
-  # repository with these root keys are dropped. The ones that were fetched
+  # repository with these root keys and threshold are dropped. The ones that were fetched
   # since the registry was opened are fetched again.
-  defp drop_cached_entries(root_keys, %{ets: tid} = state) do
+  defp drop_cached_entries(root_trust, %{ets: tid} = state) do
     repos =
       for [repo] <- :ets.match(tid, {{:repo, :"$1"}, :_}),
-          uses_root_keys?(repo, root_keys),
+          uses_root_trust?(repo, root_trust),
           do: repo
 
     Enum.each(repos, &purge_repo(&1, tid))
@@ -1071,8 +1072,8 @@ defmodule Hex.Registry.Server do
   end
 
   # The cache can have entries of a repository that was removed from the config
-  defp uses_root_keys?(repo, root_keys) do
-    Hex.Repo.root_keys(repo) == root_keys
+  defp uses_root_trust?(repo, root_trust) do
+    Hex.Repo.root_trust(repo) == root_trust
   rescue
     Mix.Error -> false
   end

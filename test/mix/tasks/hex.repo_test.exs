@@ -300,12 +300,12 @@ defmodule Mix.Tasks.Hex.RepoTest do
 
         refute Map.has_key?(repo, :root_key)
 
-        assert Hex.Repo.root_keys("reponame") == Enum.sort([root1, root2])
-        assert Hex.Repo.root_keys("reponame:org") == Enum.sort([root1, root2])
-        assert Hex.Repo.root_keys("hexpm") == nil
+        assert Hex.Repo.root_trust("reponame") == {Enum.sort([root1, root2]), 1}
+        assert Hex.Repo.root_trust("reponame:org") == {Enum.sort([root1, root2]), 1}
+        assert Hex.Repo.root_trust("hexpm") == nil
 
         Hex.State.put(:unsafe_registry, true)
-        assert Hex.Repo.root_keys("reponame") == nil
+        assert Hex.Repo.root_trust("reponame") == nil
       end)
     end
 
@@ -439,6 +439,223 @@ defmodule Mix.Tasks.Hex.RepoTest do
         Mix.Tasks.Hex.Repo.run(["show", "reponame", "--root-key"])
         assert_received {:mix_shell, :info, [pems]}
         assert pems == root1 <> "\n" <> root2
+      end)
+    end
+  end
+
+  describe "root threshold" do
+    test "add with --root-threshold requires that many root keys to sign" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+
+        Mix.Tasks.Hex.Repo.run(
+          ~w(add reponame url --root-key root1.pem --root-key root2.pem --root-threshold 2)
+        )
+
+        assert %{root_keys: [^root1, ^root2], root_threshold: 2} = Hex.Repo.get_repo("reponame")
+
+        assert %{root_keys: [^root1, ^root2], root_threshold: 2} =
+                 Hex.Config.read()[:"$repos"]["reponame"]
+
+        assert Hex.Repo.root_trust("reponame") == {Enum.sort([root1, root2]), 2}
+      end)
+    end
+
+    test "the threshold is 1 without the option" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root1.pem --root-key root2.pem))
+
+        assert Hex.Repo.root_trust("reponame") == {Enum.sort([root1, root2]), 1}
+        assert Hex.Config.read()[:"$repos"]["reponame"].root_threshold == nil
+      end)
+    end
+
+    test "the threshold has to be an integer from 1 to the number of root keys" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        write_root_key("root1.pem")
+        write_root_key("root2.pem")
+        add = ~w(add reponame url --root-key root1.pem --root-key root2.pem --root-threshold)
+
+        for threshold <- ~w(0 3 -1 abc 2x 1.5) do
+          message =
+            "--root-threshold has to be an integer from 1 to 2, the number of root keys " <>
+              "of the repository, got: #{threshold}"
+
+          assert_raise Mix.Error, message, fn -> Mix.Tasks.Hex.Repo.run(add ++ [threshold]) end
+        end
+
+        refute Map.has_key?(Hex.State.fetch!(:repos), "reponame")
+
+        Mix.Tasks.Hex.Repo.run(add ++ ["2"])
+
+        assert_raise Mix.Error, ~r"has to be an integer from 1 to 2", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 3))
+        end
+
+        assert_raise Mix.Error, ~r"has to be an integer from 1 to 1", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root1.pem --root-threshold 2))
+        end
+
+        assert Hex.Repo.get_repo("reponame").root_threshold == 2
+      end)
+    end
+
+    test "set --root-key with fewer root keys than the threshold needs a new threshold" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        write_root_key("root2.pem")
+
+        Mix.Tasks.Hex.Repo.run(
+          ~w(add reponame url --root-key root1.pem --root-key root2.pem --root-threshold 2)
+        )
+
+        message =
+          "The repository requires 2 root keys to sign and would have 1. " <>
+            "Give the new threshold with --root-threshold N"
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root1.pem))
+        end
+
+        assert %{root_threshold: 2, root_keys: [_, _]} = Hex.Repo.get_repo("reponame")
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root1.pem --root-threshold 1))
+        assert %{root_threshold: 1, root_keys: [^root1]} = Hex.Repo.get_repo("reponame")
+      end)
+    end
+
+    test "--root-threshold needs root keys" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        File.write!("public_key.pem", @public_key)
+        write_root_key("root.pem")
+        message = ~r"--root-threshold needs a repository with root keys"
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-threshold 1))
+        end
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(
+            ~w(add reponame url --public-key public_key.pem --root-threshold 1)
+          )
+        end
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --public-key public_key.pem))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 1))
+        end
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root.pem))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --public-key public_key.pem --root-threshold 1))
+        end
+      end)
+    end
+
+    test "set changes the threshold and set --public-key clears it" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+        File.write!("public_key.pem", @public_key)
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root1.pem --root-key root2.pem))
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 2))
+        assert Hex.Repo.root_trust("reponame") == {Enum.sort([root1, root2]), 2}
+        assert Hex.Config.read()[:"$repos"]["reponame"].root_threshold == 2
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --url other))
+        assert %{url: "other", root_threshold: 2} = Hex.Repo.get_repo("reponame")
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --public-key public_key.pem))
+
+        assert %{root_keys: nil, root_threshold: nil, public_key: @public_key} =
+                 Hex.Repo.get_repo("reponame")
+
+        assert %{root_keys: nil, root_threshold: nil} = Hex.Config.read()[:"$repos"]["reponame"]
+      end)
+    end
+
+    test "an organization repository takes the threshold of its repository" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+
+        Mix.Tasks.Hex.Repo.run(
+          ~w(add reponame url --root-key root1.pem --root-key root2.pem --root-threshold 2)
+        )
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame:org url))
+
+        assert Hex.Repo.root_trust("reponame:org") == {Enum.sort([root1, root2]), 2}
+        assert Hex.Repo.root_trust("reponame:other") == {Enum.sort([root1, root2]), 2}
+        refute Map.has_key?(Hex.Config.read()[:"$repos"]["reponame:org"], :root_threshold)
+
+        message = ~r"Set their threshold with `mix hex.repo set reponame --root-threshold N`"
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame:org --root-threshold 1))
+        end
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame:new url --root-threshold 1))
+        end
+
+        assert Hex.Repo.root_trust("reponame:org") == {Enum.sort([root1, root2]), 2}
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 1))
+        assert Hex.Repo.root_trust("reponame:other") == {Enum.sort([root1, root2]), 1}
+      end)
+    end
+
+    test "show and list print the threshold with the root keys" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+        Hex.Stdlib.ensure_application!(:ssh)
+        fingerprint1 = List.to_string(:mix_hex_repo.fingerprint(root1))
+        fingerprint2 = List.to_string(:mix_hex_repo.fingerprint(root2))
+
+        Mix.Tasks.Hex.Repo.run(
+          ~w(add reponame url --root-key root1.pem --root-key root2.pem --root-threshold 2)
+        )
+
+        flush()
+        Mix.Tasks.Hex.Repo.run(["show", "reponame"])
+        assert_received {:mix_shell, :info, [_headers]}
+        assert_received {:mix_shell, :info, [config]}
+        assert config =~ "2 of 2: #{fingerprint1}, #{fingerprint2}"
+
+        Mix.Tasks.Hex.Repo.run(["list"])
+        {:messages, messages} = Process.info(self(), :messages)
+
+        assert Enum.any?(messages, fn {:mix_shell, :info, [row]} ->
+                 row =~ "reponame" and row =~ "2 of 2: #{fingerprint1}, #{fingerprint2}"
+               end)
+
+        flush()
+        Mix.Tasks.Hex.Repo.run(["show", "reponame", "--root-threshold"])
+        assert_received {:mix_shell, :info, ["2"]}
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 1))
+        Mix.Tasks.Hex.Repo.run(["show", "reponame", "--root-threshold"])
+        assert_received {:mix_shell, :info, ["1"]}
+
+        Mix.Tasks.Hex.Repo.run(["show", "hexpm", "--root-threshold"])
+        assert_received {:mix_shell, :info, [""]}
       end)
     end
   end

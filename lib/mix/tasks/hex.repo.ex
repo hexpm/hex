@@ -43,6 +43,9 @@ defmodule Mix.Tasks.Hex.Repo do
       or `--fetch-public-key`. An organization repository (`NAME:ORGANIZATION`) uses the root
       keys of the repository `NAME` (optional).
 
+    * `--root-threshold N` - How many of the repository's root keys have to sign its key
+      lists, from 1 to the number of root keys. Defaults to 1 (optional).
+
     * `--auth-key KEY` - Key used to authenticate HTTP requests to repository (optional).
       Hex.pm organization repositories (`hexpm:ORGANIZATION`) don't use it, authenticate
       to them with `mix hex.organization auth ORGANIZATION --key KEY` instead. The `hexpm`
@@ -65,6 +68,7 @@ defmodule Mix.Tasks.Hex.Repo do
       $ mix hex.repo set NAME --url URL
       $ mix hex.repo set NAME --public-key PATH
       $ mix hex.repo set NAME --root-key PATH
+      $ mix hex.repo set NAME --root-threshold N
       $ mix hex.repo set NAME --auth-key KEY
       $ mix hex.repo set NAME --oauth-exchange
       $ mix hex.repo set NAME --no-oauth-exchange
@@ -88,6 +92,7 @@ defmodule Mix.Tasks.Hex.Repo do
   @add_switches [
     public_key: :string,
     root_key: :keep,
+    root_threshold: :string,
     auth_key: :string,
     fetch_public_key: :string,
     oauth_exchange: :boolean,
@@ -97,6 +102,7 @@ defmodule Mix.Tasks.Hex.Repo do
     url: :string,
     public_key: :string,
     root_key: :keep,
+    root_threshold: :string,
     auth_key: :string,
     oauth_exchange: :boolean,
     oauth_exchange_url: :string
@@ -105,6 +111,7 @@ defmodule Mix.Tasks.Hex.Repo do
     url: :boolean,
     public_key: :boolean,
     root_key: :boolean,
+    root_threshold: :boolean,
     auth_key: :boolean,
     oauth_exchange: :boolean,
     oauth_exchange_url: :boolean
@@ -165,6 +172,7 @@ defmodule Mix.Tasks.Hex.Repo do
   defp add(name, url, opts) do
     check_auth_key(name, url, opts)
     {root_keys, opts} = read_root_keys(name, opts, [:public_key, :fetch_public_key])
+    {root_threshold, opts} = read_root_threshold(name, opts, root_keys, nil)
     # Default oauth_exchange to true for hexpm/repo.hex.pm, false for others
     default_oauth_exchange = name == "hexpm"
     oauth_exchange = Keyword.get(opts, :oauth_exchange, default_oauth_exchange)
@@ -184,6 +192,7 @@ defmodule Mix.Tasks.Hex.Repo do
         url: url,
         public_key: nil,
         root_keys: nil,
+        root_threshold: nil,
         fetch_public_key: nil,
         auth_key: nil,
         oauth_exchange: oauth_exchange,
@@ -193,6 +202,7 @@ defmodule Mix.Tasks.Hex.Repo do
       |> Map.merge(Map.new(opts))
       |> Map.put(:public_key, public_key)
       |> Map.put(:root_keys, root_keys)
+      |> Map.put(:root_threshold, root_threshold)
 
     Hex.State.fetch!(:repos)
     |> Map.put(name, repo)
@@ -202,6 +212,17 @@ defmodule Mix.Tasks.Hex.Repo do
   defp set(name, opts) do
     check_auth_key(name, opts[:url] || get_in(Hex.State.fetch!(:repos), [name, :url]), opts)
     {root_keys, opts} = read_root_keys(name, opts, [:public_key])
+    repo = Map.get(Hex.State.fetch!(:repos), name, %{})
+
+    # The root keys the repository has after the command
+    new_root_keys =
+      cond do
+        root_keys -> root_keys
+        opts[:public_key] -> nil
+        true -> repo[:root_keys]
+      end
+
+    {root_threshold, opts} = read_root_threshold(name, opts, new_root_keys, repo[:root_threshold])
 
     opts =
       cond do
@@ -214,6 +235,8 @@ defmodule Mix.Tasks.Hex.Repo do
         true ->
           opts
       end
+
+    opts = Keyword.put(opts, :root_threshold, root_threshold)
 
     Hex.State.fetch!(:repos)
     |> Map.update!(name, &Map.merge(&1, Map.new(opts)))
@@ -255,7 +278,7 @@ defmodule Mix.Tasks.Hex.Repo do
           name,
           config[:url],
           show_public_key(config[:public_key]),
-          show_root_keys(config[:root_keys]),
+          show_root_keys(config),
           config[:auth_key]
         ]
       end)
@@ -316,6 +339,56 @@ defmodule Mix.Tasks.Hex.Repo do
     end
   end
 
+  # Returns how many root keys have to sign: the given threshold, or the one
+  # the repository has. It has to be from 1 to the number of root keys the
+  # repository has after the command.
+  defp read_root_threshold(name, opts, root_keys, current) do
+    {given, opts} = Keyword.pop(opts, :root_threshold)
+
+    cond do
+      given != nil and match?([_repo, _organization], String.split(name, ":", parts: 2)) ->
+        [repo, _organization] = String.split(name, ":", parts: 2)
+
+        Mix.raise(
+          "Hex verifies an organization repository with the root keys of its repository. " <>
+            "Set their threshold with `mix hex.repo set #{repo} --root-threshold N` instead"
+        )
+
+      given != nil and root_keys == nil ->
+        Mix.raise(
+          "--root-threshold needs a repository with root keys. Give them with --root-key PATH"
+        )
+
+      root_keys == nil ->
+        {nil, opts}
+
+      given != nil ->
+        {parse_root_threshold(given, length(root_keys)), opts}
+
+      current != nil and current > length(root_keys) ->
+        Mix.raise(
+          "The repository requires #{current} root keys to sign and would have " <>
+            "#{length(root_keys)}. Give the new threshold with --root-threshold N"
+        )
+
+      true ->
+        {current, opts}
+    end
+  end
+
+  defp parse_root_threshold(given, max) do
+    case Integer.parse(given) do
+      {threshold, ""} when threshold >= 1 and threshold <= max ->
+        threshold
+
+      _other ->
+        Mix.raise(
+          "--root-threshold has to be an integer from 1 to #{max}, the number of root keys " <>
+            "of the repository, got: #{given}"
+        )
+    end
+  end
+
   defp read_root_key(path) do
     key =
       path
@@ -331,8 +404,13 @@ defmodule Mix.Tasks.Hex.Repo do
     end
   end
 
-  defp show_root_keys(nil), do: nil
-  defp show_root_keys(root_keys), do: Enum.map_join(root_keys, ", ", &show_public_key/1)
+  # "2 of 3" root keys have to sign, followed by their fingerprints
+  defp show_root_keys(%{root_keys: [_ | _] = root_keys} = repo) do
+    fingerprints = Enum.map_join(root_keys, ", ", &show_public_key/1)
+    "#{Hex.Repo.root_threshold(repo)} of #{length(root_keys)}: #{fingerprints}"
+  end
+
+  defp show_root_keys(_repo), do: nil
 
   defp show_public_key(nil), do: nil
 
@@ -382,6 +460,19 @@ defmodule Mix.Tasks.Hex.Repo do
     end
   end
 
+  defp show(name, [{:root_threshold, _} | _]) do
+    case Map.fetch(Hex.State.fetch!(:repos), name) do
+      {:ok, %{root_keys: [_ | _]} = config} ->
+        Hex.Shell.info(Integer.to_string(Hex.Repo.root_threshold(config)))
+
+      {:ok, _config} ->
+        Hex.Shell.info("")
+
+      :error ->
+        Mix.raise("Config does not contain repo #{name}")
+    end
+  end
+
   defp show(name, [{key, _} | _]) do
     case Map.fetch(Hex.State.fetch!(:repos), name) do
       {:ok, config} ->
@@ -403,7 +494,7 @@ defmodule Mix.Tasks.Hex.Repo do
           [
             repo.url,
             show_public_key(repo.public_key),
-            show_root_keys(repo[:root_keys]),
+            show_root_keys(repo),
             repo.auth_key
           ]
         ]
