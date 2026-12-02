@@ -65,6 +65,13 @@ defmodule Hex.Registry.ServerKeyListsTest do
     |> Plug.Conn.resp(200, body)
   end
 
+  # Runs the registry fetches one at a time, in the order they were started
+  defp fetch_one_at_a_time() do
+    %{max_jobs: max_jobs} = :sys.get_state(:hex_registry_fetcher)
+    :sys.replace_state(:hex_registry_fetcher, &%{&1 | max_jobs: 1})
+    on_exit(fn -> :sys.replace_state(:hex_registry_fetcher, &%{&1 | max_jobs: max_jobs}) end)
+  end
+
   # The statuses of the responses for `path`, oldest first
   defp statuses(%{requests: requests}, path) do
     Agent.get(requests, fn list ->
@@ -778,8 +785,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
       end)
     end
 
-    test "a 304 with a header for another payload drops the entry and fetches it again",
-         context do
+    test "a 304 with a header for another payload fetches the file again in full", context do
       put_package(context, "foo", ["1.0.0"])
       put_freshness(context, "/packages/foo", context.freshness_key)
 
@@ -801,20 +807,26 @@ defmodule Hex.Registry.ServerKeyListsTest do
       end)
     end
 
-    test "a 304 and a 200 with a header for another payload fail without the cached entry",
+    test "a 304 and a 200 with a header for another payload fail and keep the cached entry",
          context do
       put_package(context, "foo", ["1.0.0"])
+      put_policy(context, "strict", context.keys.signing)
       put_freshness(context, "/packages/foo", context.freshness_key)
+      put_freshness(context, "/policies/strict", context.freshness_key)
 
       open(fn ->
         assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
         assert versions("acme", "foo") == ["1.0.0"]
+        assert {:ok, _policy} = Registry.policy("acme", "strict")
+        hash = cached({:registry_hash, "acme", "foo"})
+        policy_hash = cached({:policy_hash, "acme", "strict"})
 
         other = :crypto.hash(:sha256, "other")
 
-        put_freshness(context, "/packages/foo", context.freshness_key, [200, 304],
-          payload_hash: other
-        )
+        for path <- ["/packages/foo", "/policies/strict"] do
+          put_freshness(context, path, context.freshness_key, [200, 304], payload_hash: other)
+        end
 
         reopen()
         assert :ok = Registry.prefetch([{"acme", "foo"}])
@@ -823,9 +835,59 @@ defmodule Hex.Registry.ServerKeyListsTest do
           Registry.versions("acme", "foo")
         end
 
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+
+        assert_raise Mix.Error, ~r"policy acme/strict from registry: untrusted_freshness", fn ->
+          Registry.policy("acme", "strict")
+        end
+
+        # The key lists are updated once, after the first response for foo
         assert statuses(context, "/packages/foo") == [200, 304, 304, 200]
-        refute {:versions, "acme", "foo"} in cached_keys()
-        refute {:registry_hash, "acme", "foo"} in cached_keys()
+        assert statuses(context, "/policies/strict") == [200, 304, 200]
+
+        # The entries are still cached for a later command
+        Hex.State.put(:offline, true)
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+        assert cached({:registry_hash, "acme", "foo"}) == hash
+        assert cached({:policy_hash, "acme", "strict"}) == policy_hash
+      end)
+    end
+
+    test "a 304 checked with key lists that were replaced meanwhile is fetched again", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_package(context, "bar", ["2.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+      put_freshness(context, "/packages/bar", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}, {"acme", "bar"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert versions("acme", "bar") == ["2.0.0"]
+
+        # The repository replaces its freshness key. Both requests are sent
+        # with the stored key lists. The response for foo has a header of the
+        # new key and starts the key list update. The response for bar, a 304
+        # with a header of the old key, arrives after it.
+        new_key = generate_key()
+        put_key_lists(context, 2, freshness_keys: [key(new_key)])
+        put_package(context, "foo", ["1.0.0", "1.1.0"])
+        put_freshness(context, "/packages/foo", new_key)
+
+        reopen()
+        fetch_one_at_a_time()
+        assert :ok = Registry.prefetch([{"acme", "foo"}, {"acme", "bar"}])
+        assert versions("acme", "foo") == ["1.0.0", "1.1.0"]
+
+        assert_raise Mix.Error, ~r"acme/bar from registry: untrusted_freshness", fn ->
+          Registry.versions("acme", "bar")
+        end
+
+        assert statuses(context, "/packages/bar") == [200, 304, 304, 200]
+        assert length(requests(context, "/keys/signing")) == 2
       end)
     end
 

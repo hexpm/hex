@@ -488,6 +488,7 @@ defmodule Hex.Registry.Server do
 
     case check_result({:package, repo, package}, result, state) do
       {:refetch, state} -> {:noreply, fetch_package(repo, package, state)}
+      {:refetch_full, state} -> {:noreply, fetch_package(repo, package, state, false)}
       {:ok, state} -> package_fetched(repo, package, result, state)
     end
   end
@@ -497,6 +498,7 @@ defmodule Hex.Registry.Server do
 
     case check_result({:policy, repo, name}, result, state) do
       {:refetch, state} -> {:noreply, fetch_policy(repo, name, state)}
+      {:refetch_full, state} -> {:noreply, fetch_policy(repo, name, state, false)}
       {:ok, state} -> policy_fetched(repo, name, result, state)
     end
   end
@@ -768,8 +770,10 @@ defmodule Hex.Registry.Server do
     {:reply, :ok, state}
   end
 
-  defp fetch_package(repo, package, state) do
-    {etag, payload_hash} = cached_entry({:package, repo, package}, state)
+  # A fetch that isn't conditional is sent without the ETag and the payload
+  # hash of the cached entry
+  defp fetch_package(repo, package, state, conditional? \\ true) do
+    {etag, payload_hash} = cached_entry({:package, repo, package}, state, conditional?)
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:registry, repo, package}, [await: false], fn ->
@@ -780,8 +784,8 @@ defmodule Hex.Registry.Server do
     put_request(state, {:package, repo, package}, etag, key_lists)
   end
 
-  defp fetch_policy(repo, name, state) do
-    {etag, payload_hash} = cached_entry({:policy, repo, name}, state)
+  defp fetch_policy(repo, name, state, conditional? \\ true) do
+    {etag, payload_hash} = cached_entry({:policy, repo, name}, state, conditional?)
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:policy, repo, name}, [await: false], fn ->
@@ -795,7 +799,9 @@ defmodule Hex.Registry.Server do
   # The ETag of a cached entry and the hash of its payload. The freshness
   # header of a 304 from a repository with root keys is checked against the
   # hash, so an entry of such a repository without a hash is fetched in full.
-  defp cached_entry({kind, repo, name}, %{ets: tid}) do
+  defp cached_entry(_ref, _state, false), do: {nil, nil}
+
+  defp cached_entry({kind, repo, name}, %{ets: tid}, true) do
     {etag_key, hash_key} =
       case kind do
         :package -> {{:registry_etag, repo, name}, {:registry_hash, repo, name}}
@@ -820,9 +826,10 @@ defmodule Hex.Registry.Server do
   # that depends on key lists or a cached entry that were replaced or dropped
   # while the request was in flight is fetched again. So is a response whose
   # signature or freshness header doesn't verify, after the one key list
-  # update of the command, and then once more in full when it was sent with
-  # the ETag of a cached entry, which is dropped. A response that still
-  # doesn't verify is rejected, and no cached entry is used in its place.
+  # update of the command. A response without a valid freshness header to a
+  # request with the ETag of a cached entry is then fetched once more in full.
+  # A response that still doesn't verify is rejected. The cached entry stays
+  # in the cache and isn't used in its place.
   defp check_result({_kind, repo, _name} = ref, result, state) do
     {request, requests} = Map.pop(state.requests, ref, %{etag: nil, key_lists: nil})
     state = %{state | requests: requests}
@@ -838,7 +845,7 @@ defmodule Hex.Registry.Server do
       root_keys == nil ->
         {:ok, state}
 
-      request.key_lists != key_lists(repo, state) and (untrusted? or success?(result)) ->
+      request.key_lists != key_lists(repo, state) and (untrusted? or verified?(result)) ->
         {:refetch, state}
 
       untrusted? and root_keys not in state.key_lists_updated ->
@@ -848,7 +855,7 @@ defmodule Hex.Registry.Server do
         end
 
       result == {:error, :untrusted_freshness} and request.etag != nil ->
-        {:refetch, drop_cached_entry(ref, state)}
+        {:refetch_full, state}
 
       untrusted? ->
         {:error, reason} = result
@@ -863,20 +870,10 @@ defmodule Hex.Registry.Server do
     end
   end
 
-  defp drop_cached_entry({:package, repo, package}, %{ets: tid} = state) do
-    delete_package(repo, package, tid)
-    %{state | dirty: true}
-  end
-
-  defp drop_cached_entry({:policy, repo, name}, %{ets: tid} = state) do
-    :ets.delete(tid, {:policy, repo, name})
-    :ets.delete(tid, {:policy_etag, repo, name})
-    :ets.delete(tid, {:policy_hash, repo, name})
-    %{state | dirty: true}
-  end
-
-  defp success?({:ok, {code, _headers, _body}}), do: code in 200..299
-  defp success?(_result), do: false
+  # A registry file or a 304 for the cached entry, which hex_core verified
+  # with the key lists of the request
+  defp verified?({:ok, {code, _headers, _body}}), do: code in 200..299 or code == 304
+  defp verified?(_result), do: false
 
   defp cached?({:package, repo, package}, %{ets: tid}),
     do: :ets.member(tid, {:versions, repo, package})
