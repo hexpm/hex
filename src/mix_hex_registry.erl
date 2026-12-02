@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (9f2bfa3), do not edit manually
+%% Vendored from hex_core v0.21.1 (fb0fa4e), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -419,17 +419,30 @@ unpack_key_lists(#{intermediate := _, signing := _} = KeyLists, #{root_keys := R
 
 %% @doc
 %% Builds the value of the `x-hex-freshness' response header for a payload
-%% hash, signed by the given freshness keys.
+%% hash, with one entry for each of the given freshness keys.
 %%
 %% `PayloadHash' is the SHA-256 of the `payload' of the `Signed' message in
-%% the response.
--spec build_freshness(binary(), integer(), [signing_key()]) -> binary().
+%% the response. An entry is `expires=EXPIRES; key=KEY; sig=SIGNATURE': the
+%% expiry in Unix seconds, the SHA-256 of the key's DER-encoded
+%% SubjectPublicKeyInfo in lowercase hex, and the signature in base64. The
+%% entries are separated by commas.
+-spec build_freshness(binary(), non_neg_integer(), [signing_key()]) -> binary().
 build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
     Signatures = signatures(
         prefix(freshness), freshness_payload(ExpiresAt, PayloadHash), FreshnessKeys
     ),
-    Freshness = #{expires_at => ExpiresAt, payload_hash => PayloadHash, signatures => Signatures},
-    base64:encode(mix_hex_pb_signed:encode_msg(Freshness, 'Freshness')).
+    Entries = [
+        [
+            <<"expires=">>,
+            integer_to_binary(ExpiresAt),
+            <<"; key=">>,
+            hex_encode(KeyId),
+            <<"; sig=">>,
+            base64:encode(Signature)
+        ]
+     || #{key_id := KeyId, signature := Signature} <- Signatures
+    ],
+    iolist_to_binary(lists:join(<<", ">>, Entries)).
 
 %% @doc
 %% Checks the `x-hex-freshness' header of a response against the freshness
@@ -440,15 +453,19 @@ build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
 %% message that the response is for. A signing key list without freshness
 %% keys turns the check off.
 %%
+%% An entry of the header counts when a usable freshness key signed it for
+%% the payload hash. Entries that can't be parsed are skipped.
+%%
 %% Options:
 %%
 %%   * `now' - Unix time in seconds (default: the system time)
 %%
 %% Errors:
 %%
-%%   * `untrusted_freshness' - the header is missing, isn't signed by a
-%%     usable freshness key, or is for another payload
-%%   * `{freshness_expired, ExpiresAt}' - the header is expired
+%%   * `untrusted_freshness' - the header is missing or has no entry that
+%%     counts
+%%   * `{freshness_expired, ExpiresAt}' - every entry that counts is expired.
+%%     `ExpiresAt' is the latest expiry among them.
 -spec check_freshness(binary() | undefined, binary(), map(), #{now => integer()}) ->
     ok | {error, untrusted_freshness | {freshness_expired, integer()}}.
 check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
@@ -458,7 +475,20 @@ check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
         FreshnessKeys ->
             Now = maps:get(now, Opts, erlang:system_time(second)),
             Keys = usable_keys(FreshnessKeys),
-            verify_freshness(decode_freshness(Header), PayloadHash, Keys, Now)
+            Valid = [
+                ExpiresAt
+             || #{expires := ExpiresAt} = Entry <- parse_freshness(Header),
+                valid_freshness_entry(Entry, PayloadHash, Keys)
+            ],
+            case Valid of
+                [] ->
+                    {error, untrusted_freshness};
+                _ ->
+                    case lists:max(Valid) of
+                        ExpiresAt when ExpiresAt =< Now -> {error, {freshness_expired, ExpiresAt}};
+                        _ -> ok
+                    end
+            end
     end.
 
 %% @private
@@ -609,32 +639,59 @@ gunzip_and_verify_keys(Payload, KeyList, Keys) ->
     end.
 
 %% @private
-decode_freshness(Header) when is_binary(Header) ->
-    try mix_hex_pb_signed:decode_msg(base64:decode(Header), 'Freshness') of
-        #{expires_at := ExpiresAt, payload_hash := PayloadHash} = Freshness when
-            is_integer(ExpiresAt), is_binary(PayloadHash)
-        ->
-            {ok, Freshness};
-        _ ->
-            error
-    catch
-        error:_ -> error
-    end;
-decode_freshness(_Header) ->
-    error.
+parse_freshness(Header) when is_binary(Header) ->
+    lists:filtermap(fun parse_freshness_entry/1, binary:split(Header, <<",">>, [global]));
+parse_freshness(_Header) ->
+    [].
 
 %% @private
-verify_freshness(error, _PayloadHash, _Keys, _Now) ->
-    {error, untrusted_freshness};
-verify_freshness({ok, Freshness}, PayloadHash, Keys, Now) ->
-    #{expires_at := ExpiresAt, payload_hash := SignedHash, signatures := Signatures} = Freshness,
-    Prefix = prefix(freshness),
-    Message = <<Prefix/binary, (freshness_payload(ExpiresAt, SignedHash))/binary>>,
-    case signed_by(Message, Signatures, Keys) andalso SignedHash =:= PayloadHash of
-        false -> {error, untrusted_freshness};
-        true when ExpiresAt =< Now -> {error, {freshness_expired, ExpiresAt}};
-        true -> ok
+%% The expiry is signed as 8 bytes, so a number that doesn't fit isn't one
+%% that the signature covers
+parse_freshness_entry(Entry) ->
+    Parameters = [freshness_parameter(Part) || Part <- binary:split(Entry, <<";">>, [global])],
+    try
+        {_, Expires} = lists:keyfind(<<"expires">>, 1, Parameters),
+        {_, Key} = lists:keyfind(<<"key">>, 1, Parameters),
+        {_, Sig} = lists:keyfind(<<"sig">>, 1, Parameters),
+        ExpiresAt = binary_to_integer(Expires),
+        true = ExpiresAt >= 0 andalso ExpiresAt < (1 bsl 63),
+        {true, #{expires => ExpiresAt, key_id => hex_decode(Key), signature => base64:decode(Sig)}}
+    catch
+        error:_ -> false
     end.
+
+%% @private
+freshness_parameter(Part) ->
+    case binary:split(Part, <<"=">>) of
+        [Name, Value] -> {string:trim(Name), string:trim(Value)};
+        [Name] -> {string:trim(Name), <<>>}
+    end.
+
+%% @private
+valid_freshness_entry(#{expires := ExpiresAt} = Entry, PayloadHash, Keys) when
+    is_binary(PayloadHash)
+->
+    Prefix = prefix(freshness),
+    Message = <<Prefix/binary, (freshness_payload(ExpiresAt, PayloadHash))/binary>>,
+    signed_by(Message, [maps:with([key_id, signature], Entry)], Keys);
+valid_freshness_entry(_Entry, _PayloadHash, _Keys) ->
+    false.
+
+%% @private
+hex_encode(Binary) ->
+    <<<<(hex_digit(N))>> || <<N:4>> <= Binary>>.
+
+%% @private
+hex_digit(N) when N < 10 -> $0 + N;
+hex_digit(N) -> $a + N - 10.
+
+%% @private
+hex_decode(Hex) when byte_size(Hex) rem 2 =:= 0 ->
+    <<<<(hex_value(Digit)):4>> || <<Digit>> <= Hex>>.
+
+%% @private
+hex_value(Digit) when Digit >= $0, Digit =< $9 -> Digit - $0;
+hex_value(Digit) when Digit >= $a, Digit =< $f -> Digit - $a + 10.
 
 %% @private
 freshness_payload(ExpiresAt, PayloadHash) ->
