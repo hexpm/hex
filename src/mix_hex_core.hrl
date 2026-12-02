@@ -1,3 +1,3 @@
-%% Vendored from hex_core v0.21.1 (3e275ba), do not edit manually
+%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
 
 -define(HEX_CORE_VERSION, "0.21.1").

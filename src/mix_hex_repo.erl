@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (3e275ba), do not edit manually
+%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -18,6 +18,9 @@
     fingerprint/1,
     fingerprint_equal/2
 ]).
+
+-define(FRESHNESS_HEADER, <<"x-hex-freshness">>).
+-define(PAYLOAD_HASH_HEADER, <<"x-hex-payload-hash">>).
 
 %%====================================================================
 %% API functions
@@ -352,21 +355,28 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
         {ok, {200, RespHeaders, Compressed}} ->
             case mix_hex_registry:gunzip(Compressed, registry_max_uncompressed_size(Config)) of
                 {ok, Signed} ->
-                    case decode(Signed, Resource, Decoder, Config) of
-                        {ok, Decoded} ->
-                            {ok, {200, RespHeaders, Decoded}};
+                    %% The payload hash is only ever the one computed here
+                    RespHeaders0 = maps:remove(?PAYLOAD_HASH_HEADER, RespHeaders),
+                    case decode(Signed, Resource, RespHeaders0, Decoder, Config) of
+                        {ok, RespHeaders1, Decoded} ->
+                            {ok, {200, RespHeaders1, Decoded}};
                         {error, _} = Error ->
                             Error
                     end;
                 {error, _} = Error ->
                     Error
             end;
+        {ok, {304, RespHeaders, _Body}} = NotModified ->
+            case check_not_modified(RespHeaders, Config) of
+                ok -> NotModified;
+                {error, _} = Error -> Error
+            end;
         Other ->
             Other
     end.
 
 %% @private
-decode(Signed, Resource, Decoder, Config) ->
+decode(Signed, Resource, RespHeaders, Decoder, Config) ->
     Verify = maps:get(repo_verify, Config, true),
 
     case {Verify, maps:get(repo_root_keys, Config, undefined)} of
@@ -374,40 +384,101 @@ decode(Signed, Resource, Decoder, Config) ->
             PublicKey = maps:get(repo_public_key, Config),
             case mix_hex_registry:decode_and_verify_signed(Signed, PublicKey) of
                 {ok, Payload} ->
-                    Decoder(Payload);
+                    decoded(Decoder(Payload), RespHeaders);
                 Other ->
                     Other
             end;
         {true, RootKeys} ->
-            case verify_with_key_lists(Signed, Resource, RootKeys, Config) of
-                {ok, Payload} ->
-                    Decoder(Payload);
+            case verify_with_key_lists(Signed, Resource, RespHeaders, RootKeys, Config) of
+                {ok, PayloadHash, Payload} ->
+                    Encoded = hex_encode(PayloadHash),
+                    decoded(Decoder(Payload), RespHeaders#{?PAYLOAD_HASH_HEADER => Encoded});
                 Other ->
                     Other
             end;
         {false, _} ->
             #{payload := Payload} = mix_hex_registry:decode_signed(Signed),
-            Decoder(Payload)
+            decoded(Decoder(Payload), RespHeaders)
     end.
+
+%% @private
+decoded({ok, Decoded}, RespHeaders) -> {ok, RespHeaders, Decoded};
+decoded({error, _} = Error, _RespHeaders) -> Error.
 
 %% @private
 %% A repository with root keys is verified with the stored key lists only.
 %% Its `repo_public_key' and the RSA signature of the resource aren't read.
-verify_with_key_lists(Signed, Resource, RootKeys, Config) ->
+verify_with_key_lists(Signed, Resource, RespHeaders, RootKeys, Config) ->
+    case signing_keys(RootKeys, Config) of
+        {ok, SigningKeys} ->
+            case mix_hex_registry:decode_and_verify_signatures(Signed, Resource, SigningKeys) of
+                {ok, Payload} ->
+                    PayloadHash = crypto:hash(sha256, Payload),
+                    case check_freshness(RespHeaders, PayloadHash, SigningKeys) of
+                        ok -> {ok, PayloadHash, Payload};
+                        {error, _} = Error -> Error
+                    end;
+                {error, bad_signature} ->
+                    {error, untrusted_signature}
+            end;
+        error ->
+            {error, untrusted_signature}
+    end.
+
+%% @private
+%% A `304' of a repository with root keys is for the cached payload whose
+%% hash the caller gives as `repo_payload_hash'.
+check_not_modified(RespHeaders, Config) ->
+    Verify = maps:get(repo_verify, Config, true),
+    case maps:get(repo_root_keys, Config, undefined) of
+        RootKeys when Verify, RootKeys =/= undefined ->
+            case signing_keys(RootKeys, Config) of
+                {ok, SigningKeys} ->
+                    PayloadHash = hex_decode(maps:get(repo_payload_hash, Config, undefined)),
+                    check_freshness(RespHeaders, PayloadHash, SigningKeys);
+                error ->
+                    {error, untrusted_freshness}
+            end;
+        _ ->
+            ok
+    end.
+
+%% @private
+check_freshness(RespHeaders, PayloadHash, SigningKeys) ->
+    Header = maps:get(?FRESHNESS_HEADER, RespHeaders, undefined),
+    mix_hex_registry:check_freshness(Header, PayloadHash, SigningKeys, #{}).
+
+%% @private
+signing_keys(RootKeys, Config) ->
     case maps:get(repo_key_lists, Config, undefined) of
         #{intermediate := _, signing := _} = KeyLists ->
             case mix_hex_registry:unpack_key_lists(KeyLists, key_lists_opts(RootKeys, Config)) of
-                {ok, #{signing_keys := SigningKeys}} ->
-                    case mix_hex_registry:decode_and_verify_signatures(Signed, Resource, SigningKeys) of
-                        {ok, Payload} -> {ok, Payload};
-                        {error, bad_signature} -> {error, untrusted_signature}
-                    end;
-                {error, _} ->
-                    {error, untrusted_signature}
+                {ok, #{signing_keys := SigningKeys}} -> {ok, SigningKeys};
+                {error, _} -> error
             end;
         undefined ->
-            {error, untrusted_signature}
+            error
     end.
+
+%% @private
+hex_encode(Binary) ->
+    <<<<(hex_digit(N))>> || <<N:4>> <= Binary>>.
+
+%% @private
+hex_digit(N) when N < 10 -> $0 + N;
+hex_digit(N) -> $a + N - 10.
+
+%% @private
+%% `undefined' for anything that isn't the hex encoding of a SHA-256 hash, so
+%% that it equals no payload hash
+hex_decode(<<Hex:64/binary>>) ->
+    try
+        <<<<(binary_to_integer(<<Digit>>, 16)):4>> || <<Digit>> <= Hex>>
+    catch
+        error:badarg -> undefined
+    end;
+hex_decode(_Other) ->
+    undefined.
 
 %% @private
 key_lists_opts(RootKeys, Config) ->

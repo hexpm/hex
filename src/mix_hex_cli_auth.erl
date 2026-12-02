@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (3e275ba), do not edit manually
+%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
 
 %% @doc
 %% Authentication handling with callback functions for build-tool-specific operations.
