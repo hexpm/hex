@@ -1059,9 +1059,9 @@ defmodule Hex.Registry.Server do
     state = put_request(state, {:policy, repo, name}, nil, key_lists)
     {:noreply, state} = handle_info({:get_policy, repo, name, result}, state)
 
-    case state.rejected do
-      %{{:policy, ^repo, ^name} => message} -> %{state | error: state.error || message}
-      %{} -> state
+    case Map.fetch(state.rejected, {:policy, repo, name}) do
+      {:ok, message} -> %{state | error: state.error || message}
+      :error -> state
     end
   end
 
