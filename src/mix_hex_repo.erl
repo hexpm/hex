@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
+%% Vendored from hex_core v0.21.1 (bcc5451), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -484,6 +484,7 @@ hex_decode(_Other) ->
 key_lists_opts(RootKeys, Config) ->
     #{
         root_keys => root_keys(RootKeys),
+        root_threshold => maps:get(repo_root_threshold, Config, 1),
         min_version => maps:get(repo_min_key_list_version, Config, 0)
     }.
 

@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
+%% Vendored from hex_core v0.21.1 (bcc5451), do not edit manually
 
 %% @doc
 %% Hex HTTP API - Keys.
