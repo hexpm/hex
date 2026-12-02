@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (c76dd7e), do not edit manually
+%% Vendored from hex_core v0.21.1 (ee817dd), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
