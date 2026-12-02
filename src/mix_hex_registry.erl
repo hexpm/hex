@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (bcc5451), do not edit manually
+%% Vendored from hex_core v0.21.1 (476f349), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -340,7 +340,7 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %%
 %%   * `root_keys' - the root keys the client is configured with
 %%   * `root_threshold' - how many different trusted root keys have to sign
-%%     the intermediate key list (default: `1')
+%%     the intermediate key list, at least 1 (default: `1')
 %%   * `min_version' - the lowest version of the intermediate key list that
 %%     the client accepts (default: `0')
 %%   * `now' - Unix time in seconds (default: the system time)
@@ -381,7 +381,7 @@ update_key_lists(
     Now = maps:get(now, Opts, erlang:system_time(second)),
     Stored = stored_key_lists(Stored0, MinVersion),
     try
-        Threshold = maps:get(root_threshold, Opts, 1),
+        Threshold = root_threshold(Opts),
         Intermediate = newest_intermediate_keys(
             Fetched, Stored, RootKeys, Threshold, MinVersion, Now
         ),
@@ -417,7 +417,7 @@ unpack_key_lists(#{intermediate := _, signing := _} = KeyLists, #{root_keys := R
             intermediate_keys,
             Intermediate,
             trusted_root_keys(RootKeys, IntermediateList),
-            maps:get(root_threshold, Opts, 1),
+            root_threshold(Opts),
             Now
         ),
         Signing = decode_key_list(signing, KeyLists),
@@ -815,6 +815,14 @@ verify_key_list(KeyList, #{list := #{expires_at := ExpiresAt}} = Decoded, Keys, 
         throw({key_list_error, untrusted_key_list}),
     ExpiresAt =< Now andalso throw({key_list_error, {key_list_expired, ExpiresAt}}),
     ok.
+
+%% @private
+%% A threshold below 1 would accept a list that no root key signed
+root_threshold(Opts) ->
+    case maps:get(root_threshold, Opts, 1) of
+        Threshold when is_integer(Threshold), Threshold >= 1 -> Threshold;
+        Other -> erlang:error({bad_root_threshold, Other})
+    end.
 
 %% @private
 %% How many different keys of `Keys' signed the list

@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (bcc5451), do not edit manually
+%% Vendored from hex_core v0.21.1 (476f349), do not edit manually
 
 %% @doc
 %% Pure-Erlang raw DEFLATE (RFC 1951) encoder. The output only depends on the
