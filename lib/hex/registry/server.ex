@@ -44,11 +44,11 @@ defmodule Hex.Registry.Server do
   end
 
   def policy(repo, name) do
-    GenServer.call(@name, {:policy, repo, name}, @timeout)
+    call({:policy, repo, name})
   end
 
   def versions(repo, package) do
-    GenServer.call(@name, {:versions, repo, package}, @timeout)
+    call({:versions, repo, package})
   end
 
   # The solver also reads the dependencies of releases it doesn't select, so a
@@ -56,7 +56,7 @@ defmodule Hex.Registry.Server do
   # that no version satisfies. The solver can't select the release, and
   # resolution only fails when no other release fits
   def dependencies(repo, package, version) do
-    case GenServer.call(@name, {:dependencies, repo, package, version}, @timeout) do
+    case call({:dependencies, repo, package, version}) do
       {:ok, deps} -> {:ok, Enum.map(deps, &solver_dependency(package, version, &1))}
       :error -> :error
     end
@@ -65,7 +65,7 @@ defmodule Hex.Registry.Server do
   # Raises on a dependency with an invalid application name, for callers that
   # use the application names as lock keys, atoms or directories
   def app_dependencies(repo, package, version) do
-    case GenServer.call(@name, {:dependencies, repo, package, version}, @timeout) do
+    case call({:dependencies, repo, package, version}) do
       {:ok, deps} -> {:ok, Enum.map(deps, &app_dependency(package, version, &1))}
       :error -> :error
     end
@@ -199,23 +199,23 @@ defmodule Hex.Registry.Server do
   end
 
   def inner_checksum(repo, package, version) do
-    GenServer.call(@name, {:inner_checksum, repo, package, version}, @timeout)
+    call({:inner_checksum, repo, package, version})
   end
 
   def outer_checksum(repo, package, version) do
-    GenServer.call(@name, {:outer_checksum, repo, package, version}, @timeout)
+    call({:outer_checksum, repo, package, version})
   end
 
   def retired(repo, package, version) do
-    GenServer.call(@name, {:retired, repo, package, version}, @timeout)
+    call({:retired, repo, package, version})
   end
 
   def advisories(repo, package, version) do
-    GenServer.call(@name, {:advisories, repo, package, version}, @timeout)
+    call({:advisories, repo, package, version})
   end
 
   def published_at(repo, package, version) do
-    GenServer.call(@name, {:published_at, repo, package, version}, @timeout)
+    call({:published_at, repo, package, version})
   end
 
   @doc """
@@ -223,7 +223,7 @@ defmodule Hex.Registry.Server do
   registry was opened, so its lookups come from the cache, if any.
   """
   def fetch_failed?(repo, package) do
-    GenServer.call(@name, {:fetch_failed?, repo, package}, @timeout)
+    call({:fetch_failed?, repo, package})
   end
 
   @doc """
@@ -231,7 +231,16 @@ defmodule Hex.Registry.Server do
   the registry was opened, so `policy/2` returns the cached policy, if any.
   """
   def policy_fetch_failed?(repo, name) do
-    GenServer.call(@name, {:policy_fetch_failed?, repo, name}, @timeout)
+    call({:policy_fetch_failed?, repo, name})
+  end
+
+  # A lookup of a package or policy whose registry file was rejected fails the
+  # command
+  defp call(request) do
+    case GenServer.call(@name, request, @timeout) do
+      {:rejected, message} -> Mix.raise(Hex.Utils.escape_terminal(message))
+      reply -> reply
+    end
   end
 
   def last_update() do
@@ -263,6 +272,14 @@ defmodule Hex.Registry.Server do
       fetched_policies: MapSet.new(),
       failed_policies: MapSet.new(),
       waiting_policies: %{},
+      # The ETag and key lists that each request in flight was sent with
+      requests: %{},
+      # The packages and policies whose registry file was rejected, with the
+      # message that a lookup of them fails with
+      rejected: %{},
+      # The sets of root keys whose key lists were updated since the registry
+      # was opened
+      key_lists_updated: MapSet.new(),
       constraints: %{}
     }
   end
@@ -334,7 +351,10 @@ defmodule Hex.Registry.Server do
     if Hex.State.fetch!(:offline) do
       prefetch_offline(packages, state)
     else
-      prefetch_online(packages, state)
+      case update_stale_key_lists(packages, state) do
+        {:ok, state} -> prefetch_online(packages, state)
+        {:error, message, state} -> {:reply, {:error, message}, state}
+      end
     end
   end
 
@@ -351,7 +371,10 @@ defmodule Hex.Registry.Server do
     if Hex.State.fetch!(:offline) do
       prefetch_policies_offline(refs, state)
     else
-      prefetch_policies_online(refs, state)
+      case update_stale_key_lists(refs, state) do
+        {:ok, state} -> prefetch_policies_online(refs, state)
+        {:error, message, state} -> {:reply, {:error, message}, state}
+      end
     end
   end
 
@@ -450,12 +473,32 @@ defmodule Hex.Registry.Server do
 
   def handle_info({:get_package, repo, package, result}, state) do
     repo = repo || "hexpm"
+
+    case check_result({:package, repo, package}, result, state) do
+      {:refetch, state} -> {:noreply, fetch_package(repo, package, state)}
+      {:ok, state} -> package_fetched(repo, package, result, state)
+    end
+  end
+
+  def handle_info({:get_policy, repo, name, result}, state) do
+    repo = repo || "hexpm"
+
+    case check_result({:policy, repo, name}, result, state) do
+      {:refetch, state} -> {:noreply, fetch_policy(repo, name, state)}
+      {:ok, state} -> policy_fetched(repo, name, result, state)
+    end
+  end
+
+  defp package_fetched(repo, package, result, state) do
     repo_package = {repo, package}
     pending = MapSet.delete(state.pending, repo_package)
     fetched = MapSet.put(state.fetched, repo_package)
     {replys, waiting} = Map.pop(state.waiting, repo_package, [])
 
-    outcome = write_result(result, repo, package, state)
+    outcome =
+      if rejected?({:package, repo, package}, state),
+        do: :rejected,
+        else: write_result(result, repo, package, state)
 
     state =
       if outcome == :failed,
@@ -464,7 +507,7 @@ defmodule Hex.Registry.Server do
 
     state =
       Enum.reduce(replys, state, fn {from, fun}, state ->
-        {reply, state} = run_waiting(fun, state)
+        {reply, state} = run_waiting({:package, repo, package}, fun, state)
         GenServer.reply(from, reply)
         state
       end)
@@ -481,14 +524,16 @@ defmodule Hex.Registry.Server do
     {:noreply, state}
   end
 
-  def handle_info({:get_policy, repo, name, result}, state) do
-    repo = repo || "hexpm"
+  defp policy_fetched(repo, name, result, state) do
     ref = {repo, name}
     pending = MapSet.delete(state.pending_policies, ref)
     fetched = MapSet.put(state.fetched_policies, ref)
     {replys, waiting} = Map.pop(state.waiting_policies, ref, [])
 
-    outcome = write_policy_result(result, repo, name, state)
+    outcome =
+      if rejected?({:policy, repo, name}, state),
+        do: :rejected,
+        else: write_policy_result(result, repo, name, state)
 
     state =
       if outcome == :failed,
@@ -497,7 +542,7 @@ defmodule Hex.Registry.Server do
 
     state =
       Enum.reduce(replys, state, fn {from, fun}, state ->
-        {reply, state} = run_waiting(fun, state)
+        {reply, state} = run_waiting({:policy, repo, name}, fun, state)
         GenServer.reply(from, reply)
         state
       end)
@@ -687,17 +732,276 @@ defmodule Hex.Registry.Server do
   end
 
   defp prefetch_online(packages, state) do
-    Enum.each(packages, fn {repo, package} ->
-      etag = package_etag(repo, package, state)
-
-      Hex.Parallel.run(:hex_registry_fetcher, {:registry, repo, package}, [await: false], fn ->
-        {:get_package, repo, package, Hex.Repo.get_package(repo, package, etag)}
+    state =
+      Enum.reduce(packages, state, fn {repo, package}, state ->
+        fetch_package(repo, package, state)
       end)
-    end)
 
     pending = MapSet.union(MapSet.new(packages), state.pending)
     state = %{state | pending: pending}
     {:reply, :ok, state}
+  end
+
+  defp fetch_package(repo, package, state) do
+    etag = package_etag(repo, package, state)
+    key_lists = key_lists(repo, state)
+
+    Hex.Parallel.run(:hex_registry_fetcher, {:registry, repo, package}, [await: false], fn ->
+      {:get_package, repo, package, Hex.Repo.get_package(repo, package, etag, key_lists)}
+    end)
+
+    put_request(state, {:package, repo, package}, etag, key_lists)
+  end
+
+  defp fetch_policy(repo, name, state) do
+    etag = policy_etag(repo, name, state)
+    key_lists = key_lists(repo, state)
+
+    Hex.Parallel.run(:hex_registry_fetcher, {:policy, repo, name}, [await: false], fn ->
+      {:get_policy, repo, name, Hex.Repo.get_policy(repo, name, etag, key_lists)}
+    end)
+
+    put_request(state, {:policy, repo, name}, etag, key_lists)
+  end
+
+  defp put_request(state, ref, etag, key_lists) do
+    %{state | requests: Map.put(state.requests, ref, %{etag: etag, key_lists: key_lists})}
+  end
+
+  # Decides what happens with the response for a registry file. A response
+  # that depends on key lists or a cached entry that were replaced or dropped
+  # while the request was in flight is fetched again. So is a file that
+  # doesn't verify, after the one key list update of the command. A file that
+  # still doesn't verify is rejected, and no cached entry is used in its place.
+  defp check_result({_kind, repo, _name} = ref, result, state) do
+    {request, requests} = Map.pop(state.requests, ref, %{etag: nil, key_lists: nil})
+    state = %{state | requests: requests}
+    root_keys = Hex.Repo.root_keys(repo)
+    untrusted? = result == {:error, :untrusted_signature}
+
+    cond do
+      match?({:ok, {304, _, _}}, result) and request.etag != nil and not cached?(ref, state) ->
+        {:refetch, state}
+
+      root_keys == nil ->
+        {:ok, state}
+
+      request.key_lists != key_lists(repo, state) and (untrusted? or success?(result)) ->
+        {:refetch, state}
+
+      untrusted? and root_keys not in state.key_lists_updated ->
+        case update_key_lists(repo, root_keys, state) do
+          {:ok, state} -> {:refetch, state}
+          {:error, message, state} -> {:ok, reject(ref, message, state)}
+        end
+
+      untrusted? ->
+        {:ok, reject(ref, untrusted_signature_message(ref), state)}
+
+      true ->
+        {:ok, state}
+    end
+  end
+
+  defp success?({:ok, {code, _headers, _body}}), do: code in 200..299
+  defp success?(_result), do: false
+
+  defp cached?({:package, repo, package}, %{ets: tid}),
+    do: :ets.member(tid, {:versions, repo, package})
+
+  defp cached?({:policy, repo, name}, %{ets: tid}), do: :ets.member(tid, {:policy, repo, name})
+
+  defp reject(ref, message, state) do
+    %{state | rejected: Map.put(state.rejected, ref, message)}
+  end
+
+  defp rejected?(ref, state), do: Map.has_key?(state.rejected, ref)
+
+  defp untrusted_signature_message({kind, repo, name}) do
+    file =
+      case kind do
+        :package -> "record for #{Hex.Utils.package_name(repo, name)}"
+        :policy -> "policy #{repo}/#{name}"
+      end
+
+    "Failed to fetch #{file} from registry: untrusted_signature. The registry file isn't " <>
+      "signed by a key from the key lists of the repository. This may happen because a " <>
+      "proxy or some entity is interfering with the download. " <>
+      "Set HEX_UNSAFE_REGISTRY=1 to disable this check and allow insecure package downloads."
+  end
+
+  # The key lists of a repository with root keys are updated at most once
+  # while the registry is open: before a fetch when a list is missing, expired
+  # or last updated more than 24 hours ago, or after a registry file that
+  # doesn't verify
+  @key_lists_max_age 24 * 60 * 60
+
+  defp update_stale_key_lists(refs, state) do
+    refs
+    |> Enum.map(fn {repo, _name} -> repo end)
+    |> Enum.uniq()
+    |> Enum.reduce_while({:ok, state}, fn repo, {:ok, state} ->
+      root_keys = Hex.Repo.root_keys(repo)
+
+      if root_keys && root_keys not in state.key_lists_updated &&
+           key_lists_need_update?(root_keys, state) do
+        case update_key_lists(repo, root_keys, state) do
+          {:ok, state} -> {:cont, {:ok, state}}
+          {:error, message, state} -> {:halt, {:error, message, state}}
+        end
+      else
+        {:cont, {:ok, state}}
+      end
+    end)
+  end
+
+  defp key_lists_need_update?(root_keys, %{ets: tid}) do
+    now = System.system_time(:second)
+
+    case lookup(tid, {:key_lists, root_keys}) do
+      nil -> true
+      stored -> now - stored.updated_at > @key_lists_max_age or stored.expires_at <= now
+    end
+  end
+
+  # The key lists are stored per set of root keys, so a repository and its
+  # organization repositories share them
+  defp key_lists(repo, %{ets: tid}) do
+    with root_keys when root_keys != nil <- Hex.Repo.root_keys(repo),
+         %{} = stored <- lookup(tid, {:key_lists, root_keys}) do
+      Map.take(stored, [:intermediate, :signing])
+    else
+      _ -> nil
+    end
+  end
+
+  defp update_key_lists(repo, root_keys, %{ets: tid} = state) do
+    state = %{state | key_lists_updated: MapSet.put(state.key_lists_updated, root_keys)}
+    stored = lookup(tid, {:key_lists, root_keys})
+    now = System.system_time(:second)
+    [repo | _] = String.split(repo, ":", parts: 2)
+
+    case Hex.Repo.update_key_lists(repo, stored && Map.take(stored, [:intermediate, :signing])) do
+      {:ok, key_lists, info} ->
+        expires_at = key_lists_expires_at(key_lists)
+        entry = Map.merge(key_lists, %{updated_at: now, expires_at: expires_at})
+        :ets.insert(tid, {{:key_lists, root_keys}, entry})
+        state = %{state | dirty: true}
+        state = if info.revoked, do: drop_cached_entries(root_keys, state), else: state
+        if info.root_keys_retiring, do: warn_root_keys_retiring(repo, info.retires_at)
+        {:ok, state}
+
+      {:error, reason} ->
+        message =
+          "Failed to update the registry key lists of repository #{repo}: " <>
+            key_list_error_message(reason, now)
+
+        if stored && stored.expires_at > now do
+          Hex.Shell.warn(message <> ". Hex continues with the key lists it has stored")
+          {:ok, state}
+        else
+          {:error, message, state}
+        end
+    end
+  end
+
+  # The lowest expiry time of the two lists, which hex_core verified
+  defp key_lists_expires_at(%{intermediate: intermediate, signing: signing}) do
+    min(
+      key_list_expires_at(intermediate, :IntermediateKeys),
+      key_list_expires_at(signing, :SigningKeys)
+    )
+  end
+
+  defp key_list_expires_at(file, message) do
+    {:ok, signed} = :mix_hex_registry.gunzip(file, :infinity)
+    %{payload: payload} = :mix_hex_pb_signed.decode_msg(signed, :SignedKeys)
+    %{expires_at: expires_at} = :mix_hex_pb_signed.decode_msg(payload, message)
+    expires_at
+  end
+
+  # A key that signed cached entries was revoked, so the entries of every
+  # repository with these root keys are dropped. The ones that were fetched
+  # since the registry was opened are fetched again.
+  defp drop_cached_entries(root_keys, %{ets: tid} = state) do
+    repos =
+      for [repo] <- :ets.match(tid, {{:repo, :"$1"}, :_}),
+          uses_root_keys?(repo, root_keys),
+          do: repo
+
+    Enum.each(repos, &purge_repo(&1, tid))
+
+    packages = Enum.filter(state.fetched, &refetch?(&1, :package, repos, state))
+    policies = Enum.filter(state.fetched_policies, &refetch?(&1, :policy, repos, state))
+
+    state =
+      Enum.reduce(packages, state, fn {repo, name}, state -> fetch_package(repo, name, state) end)
+
+    state =
+      Enum.reduce(policies, state, fn {repo, name}, state -> fetch_policy(repo, name, state) end)
+
+    %{
+      state
+      | fetched: MapSet.difference(state.fetched, MapSet.new(packages)),
+        pending: MapSet.union(state.pending, MapSet.new(packages)),
+        fetched_policies: MapSet.difference(state.fetched_policies, MapSet.new(policies)),
+        pending_policies: MapSet.union(state.pending_policies, MapSet.new(policies))
+    }
+  end
+
+  defp refetch?({repo, name} = ref, kind, repos, state) do
+    failed = if kind == :package, do: state.failed, else: state.failed_policies
+    repo in repos and ref not in failed and not rejected?({kind, repo, name}, state)
+  end
+
+  # The cache can have entries of a repository that was removed from the config
+  defp uses_root_keys?(repo, root_keys) do
+    Hex.Repo.root_keys(repo) == root_keys
+  rescue
+    Mix.Error -> false
+  end
+
+  defp warn_root_keys_retiring(repo, retires_at) do
+    retires = if retires_at, do: " and stop signing its key lists at #{format_time(retires_at)}"
+
+    Hex.Shell.warn(
+      "The root keys that Hex has for repository #{repo} are being retired#{retires}. " <>
+        "Update Hex with `mix local.hex`. If the root keys were added with " <>
+        "`mix hex.repo add --root-key`, set the new root keys of the repository with " <>
+        "`mix hex.repo set #{repo} --root-key PATH`."
+    )
+  end
+
+  defp key_list_error_message(:key_list_unavailable, _now),
+    do: "key_list_unavailable, a key list couldn't be fetched"
+
+  defp key_list_error_message(:untrusted_key_list, _now),
+    do: "untrusted_key_list, a key list isn't signed by a key that the root keys trust"
+
+  defp key_list_error_message(:key_list_rollback, _now),
+    do: "key_list_rollback, a key list has a lower version than the stored one"
+
+  defp key_list_error_message(:key_list_conflict, _now),
+    do: "key_list_conflict, a key list has the version of the stored one and other contents"
+
+  defp key_list_error_message({:key_list_expired, expires_at}, now) do
+    "key_list_expired, a key list expired at #{format_time(expires_at)} and the local time " <>
+      "is #{format_time(now)}. A wrong clock on this machine causes the same error"
+  end
+
+  defp key_list_error_message({:key_list_expiry_too_far, expires_at}, now) do
+    "key_list_expiry_too_far, the signing key list expires at #{format_time(expires_at)}, " <>
+      "more than 60 days after the local time, which is #{format_time(now)}. " <>
+      "A wrong clock on this machine causes the same error"
+  end
+
+  defp key_list_error_message(reason, _now), do: inspect(reason)
+
+  defp format_time(unix) do
+    case DateTime.from_unix(unix) do
+      {:ok, datetime} -> DateTime.to_iso8601(datetime)
+      {:error, _reason} -> "Unix time #{unix}"
+    end
   end
 
   defp prefetch_offline(packages, state) do
@@ -723,13 +1027,8 @@ defmodule Hex.Registry.Server do
   end
 
   defp prefetch_policies_online(refs, state) do
-    Enum.each(refs, fn {repo, name} ->
-      etag = policy_etag(repo, name, state)
-
-      Hex.Parallel.run(:hex_registry_fetcher, {:policy, repo, name}, [await: false], fn ->
-        {:get_policy, repo, name, Hex.Repo.get_policy(repo, name, etag)}
-      end)
-    end)
+    state =
+      Enum.reduce(refs, state, fn {repo, name}, state -> fetch_policy(repo, name, state) end)
 
     pending = MapSet.union(MapSet.new(refs), state.pending_policies)
     state = %{state | pending_policies: pending}
@@ -931,7 +1230,7 @@ defmodule Hex.Registry.Server do
 
     cond do
       {repo, package} in state.fetched ->
-        {reply, state} = run_waiting(fun, state)
+        {reply, state} = run_waiting({:package, repo, package}, fun, state)
         {:reply, reply, state}
 
       {repo, package} in state.pending ->
@@ -947,6 +1246,13 @@ defmodule Hex.Registry.Server do
 
   # A fun that needs the state, such as one parsing dependencies, takes it
   # and returns it with the reply
+  defp run_waiting(ref, fun, state) do
+    case state.rejected do
+      %{^ref => message} -> {{:rejected, message}, state}
+      %{} -> run_waiting(fun, state)
+    end
+  end
+
   defp run_waiting(fun, state) when is_function(fun, 0), do: {fun.(), state}
   defp run_waiting(fun, state) when is_function(fun, 1), do: fun.(state)
 
@@ -968,7 +1274,7 @@ defmodule Hex.Registry.Server do
 
     cond do
       {repo, name} in state.fetched_policies ->
-        {reply, state} = run_waiting(fun, state)
+        {reply, state} = run_waiting({:policy, repo, name}, fun, state)
         {:reply, reply, state}
 
       {repo, name} in state.pending_policies ->
