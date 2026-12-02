@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (0c6508f), do not edit manually
+%% Vendored from hex_core v0.21.1 (93c8828), do not edit manually
 
 %% @doc
 %% OIDC token issuance for CI providers, used by Workload Identity.
