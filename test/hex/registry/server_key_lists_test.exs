@@ -113,7 +113,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
     Hex.State.update!(:repos, &Map.put(&1, name, repo))
   end
 
-  defp generate_key(), do: :public_key.generate_key({:namedCurve, :secp256r1})
+  defp generate_key(curve \\ :secp256r1), do: :public_key.generate_key({:namedCurve, curve})
 
   defp root_pem(key) do
     der = :mix_hex_registry.public_key_der(key)
@@ -121,14 +121,9 @@ defmodule Hex.Registry.ServerKeyListsTest do
   end
 
   defp key(key, fields \\ %{}) do
-    Map.merge(
-      %{
-        algorithm: :KEY_ALGORITHM_ECDSA_P256_SHA256,
-        public_key: :mix_hex_registry.public_key_der(key),
-        status: :KEY_ACTIVE
-      },
-      fields
-    )
+    public_key = :mix_hex_registry.public_key_der(key)
+    {:ok, algorithm} = :mix_hex_registry.public_key_algorithm(public_key)
+    Map.merge(%{algorithm: algorithm, public_key: public_key, status: :KEY_ACTIVE}, fields)
   end
 
   # Serves both key lists at `version`. `opts` replaces the keys of a list or
@@ -821,6 +816,58 @@ defmodule Hex.Registry.ServerKeyListsTest do
 
         assert [{_root_keys, 1}] = for({:key_lists, trust} <- cached_keys(), do: trust)
         assert length(requests(context, "/keys/intermediate")) == 2
+      end)
+    end
+  end
+
+  describe "P-384 root keys" do
+    setup context do
+      roots = [generate_key(:secp384r1), generate_key(:secp384r1)]
+
+      Hex.State.update!(:repos, fn repos ->
+        update_in(repos["acme"], fn repo ->
+          Map.merge(repo, %{root_keys: Enum.map(roots, &root_pem/1), root_threshold: 2})
+        end)
+      end)
+
+      assert [%{algorithm: :KEY_ALGORITHM_ECDSA_P384_SHA384}, _] = Enum.map(roots, &key/1)
+      assert %{algorithm: :KEY_ALGORITHM_ECDSA_P256_SHA256} = key(context.keys.intermediate)
+      {:ok, roots: roots}
+    end
+
+    test "key lists signed by both root keys update and verify a package", context do
+      put_key_lists(context, 1,
+        root_keys: Enum.map(context.roots, &key/1),
+        root_signers: context.roots
+      )
+
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert [{[_, _], 2}] = for({:key_lists, trust} <- cached_keys(), do: trust)
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert length(requests(context, "/keys/intermediate")) == 1
+        refute_received {:mix_shell, :error, _}
+      end)
+    end
+
+    test "key lists signed by one of the two root keys are rejected", context do
+      put_key_lists(context, 1,
+        root_keys: Enum.map(context.roots, &key/1),
+        root_signers: [hd(context.roots)]
+      )
+
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert_raise Mix.Error, ~r"repository acme: untrusted_key_list", fn ->
+          Registry.prefetch([{"acme", "foo"}])
+        end
       end)
     end
   end

@@ -271,9 +271,8 @@ defmodule Mix.Tasks.Hex.RepoTest do
     end)
   end
 
-  defp write_root_key(path) do
-    {:ECPrivateKey, _, _, parameters, point, _} =
-      :public_key.generate_key({:namedCurve, :secp256r1})
+  defp write_root_key(path, curve \\ :secp256r1) do
+    {:ECPrivateKey, _, _, parameters, point, _} = :public_key.generate_key({:namedCurve, curve})
 
     entry = :public_key.pem_entry_encode(:SubjectPublicKeyInfo, {{:ECPoint, point}, parameters})
     pem = :public_key.pem_encode([entry])
@@ -372,15 +371,59 @@ defmodule Mix.Tasks.Hex.RepoTest do
       end)
     end
 
-    test "a root key has to be an ECDSA P-256 public key" do
+    test "add with two P-384 root keys and --root-threshold 2" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem", :secp384r1)
+        root2 = write_root_key("root2.pem", :secp384r1)
+        File.write!("root1_crlf.pem", String.replace(root1, "\n", "\r\n"))
+        Hex.Stdlib.ensure_application!(:ssh)
+        fingerprint1 = List.to_string(:mix_hex_repo.fingerprint(root1))
+        fingerprint2 = List.to_string(:mix_hex_repo.fingerprint(root2))
+
+        Mix.Tasks.Hex.Repo.run(
+          ~w(add reponame url --root-key root1.pem --root-key root1_crlf.pem) ++
+            ~w(--root-key root2.pem --root-threshold 2)
+        )
+
+        assert %{root_keys: [^root1, ^root2], root_threshold: 2} = Hex.Repo.get_repo("reponame")
+
+        assert %{root_keys: [^root1, ^root2], root_threshold: 2} =
+                 Hex.Config.read()[:"$repos"]["reponame"]
+
+        flush()
+        Mix.Tasks.Hex.Repo.run(["show", "reponame"])
+        assert_received {:mix_shell, :info, [_headers]}
+        assert_received {:mix_shell, :info, [config]}
+        assert config =~ "2 of 2: #{fingerprint1}, #{fingerprint2}"
+
+        Mix.Tasks.Hex.Repo.run(["list"])
+        {:messages, messages} = Process.info(self(), :messages)
+
+        assert Enum.any?(messages, fn {:mix_shell, :info, [row]} ->
+                 row =~ "reponame" and row =~ "2 of 2: #{fingerprint1}, #{fingerprint2}"
+               end)
+      end)
+    end
+
+    test "a root key has to be an ECDSA P-256 or P-384 public key" do
       in_tmp(fn ->
         Hex.State.put(:config_home, File.cwd!())
         File.write!("public_key.pem", @public_key)
         File.write!("foo.pem", "INVALID PUBLIC KEY")
+        write_root_key("p521.pem", :secp521r1)
 
-        assert_raise Mix.Error, "Root key public_key.pem isn't an ECDSA P-256 public key", fn ->
-          Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key public_key.pem))
-        end
+        assert_raise Mix.Error,
+                     "Root key p521.pem isn't an ECDSA P-256 or P-384 public key",
+                     fn -> Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key p521.pem)) end
+
+        assert_raise Mix.Error,
+                     "Root key public_key.pem isn't an ECDSA P-256 or P-384 public key",
+                     fn ->
+                       Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key public_key.pem))
+                     end
+
+        refute Map.has_key?(Hex.State.fetch!(:repos), "reponame")
 
         assert_raise Mix.Error, ~r"Could not decode public key", fn ->
           Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key foo.pem))

@@ -37,7 +37,8 @@ defmodule Mix.Tasks.Hex.Repo do
 
     * `--public-key PATH` - Path to public key used to verify the registry (optional).
 
-    * `--root-key PATH` - Path to a root public key of the repository. The registry is then
+    * `--root-key PATH` - Path to a root public key of the repository, an ECDSA P-256 or
+      P-384 public key in the PEM format. The registry is then
       verified with the repository's key lists, which the root keys sign, instead of with
       a single public key. Can be given more than once. Can't be combined with `--public-key`
       or `--fetch-public-key`. An organization repository (`NAME:ORGANIZATION`) uses the root
@@ -407,12 +408,23 @@ defmodule Mix.Tasks.Hex.Repo do
       |> Path.expand()
       |> File.read!()
 
-    case decode_public_key(key) do
-      {{:ECPoint, _point}, {:namedCurve, {1, 2, 840, 10045, 3, 1, 7}}} ->
-        key
+    decode_public_key(key)
+
+    if root_key?(key) do
+      key
+    else
+      Mix.raise("Root key #{path} isn't an ECDSA P-256 or P-384 public key")
+    end
+  end
+
+  # hex_core decides which keys can be root keys
+  defp root_key?(key) do
+    case :public_key.pem_decode(key) do
+      [{:SubjectPublicKeyInfo, der, :not_encrypted}] ->
+        :mix_hex_registry.public_key_algorithm(der) != :error
 
       _other ->
-        Mix.raise("Root key #{path} isn't an ECDSA P-256 public key")
+        false
     end
   end
 
