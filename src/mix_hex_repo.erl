@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (094d538), do not edit manually
+%% Vendored from hex_core v0.21.1 (9f2bfa3), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -355,7 +355,9 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
         {ok, {200, RespHeaders, Compressed}} ->
             case mix_hex_registry:gunzip(Compressed, registry_max_uncompressed_size(Config)) of
                 {ok, Signed} ->
-                    case decode(Signed, Resource, RespHeaders, Decoder, Config) of
+                    %% The payload hash is only ever the one computed here
+                    RespHeaders0 = maps:remove(?PAYLOAD_HASH_HEADER, RespHeaders),
+                    case decode(Signed, Resource, RespHeaders0, Decoder, Config) of
                         {ok, RespHeaders1, Decoded} ->
                             {ok, {200, RespHeaders1, Decoded}};
                         {error, _} = Error ->
