@@ -291,14 +291,14 @@ defmodule Hex.Repo do
   defp merge_values(:undefined, right), do: right
   defp merge_values(left, _right), do: left
 
-  def get_package(repo, package, etag, key_lists \\ nil) do
+  def get_package(repo, package, etag, key_lists) do
     repo_config = get_repo(repo)
     config = build_hex_core_config(repo_config, repo, etag) |> put_key_lists(key_lists)
 
     Hex.Auth.with_repo(config, &:mix_hex_repo.get_package(&1, package), optional: true)
   end
 
-  def get_policy(repo, name, etag, key_lists \\ nil) do
+  def get_policy(repo, name, etag, key_lists) do
     repo_config = get_repo(repo)
     config = build_hex_core_config(repo_config, repo, etag) |> put_key_lists(key_lists)
 
@@ -321,13 +321,8 @@ defmodule Hex.Repo do
   @doc """
   Fetches the key lists of `repo` and checks them against its root keys and
   the stored `key_lists`, the result of an earlier call or `nil`.
-
-  The key lists of an organization's repository are the ones of the
-  repository it belongs to, so they are fetched from that repository.
   """
   def update_key_lists(repo, key_lists) do
-    [repo | _] = split_repo_name(repo)
-
     get_repo(repo)
     |> build_hex_core_config(repo)
     |> put_key_lists(key_lists)

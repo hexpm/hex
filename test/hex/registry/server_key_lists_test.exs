@@ -34,8 +34,15 @@ defmodule Hex.Registry.ServerKeyListsTest do
     Agent.update(requests, &[{conn.request_path, authorization} | &1])
 
     case Agent.get(files, & &1[conn.request_path]) do
-      nil -> Plug.Conn.resp(conn, 404, "")
-      {etag, body} -> respond(conn, etag, body)
+      nil ->
+        Plug.Conn.resp(conn, 404, "")
+
+      {:unavailable_after, milliseconds} ->
+        Process.sleep(milliseconds)
+        Plug.Conn.resp(conn, 503, "")
+
+      {etag, body} ->
+        respond(conn, etag, body)
     end
   end
 
@@ -84,7 +91,13 @@ defmodule Hex.Registry.ServerKeyListsTest do
 
   # Serves both key lists at `version`. `opts` replaces the keys of a list or
   # the time the lists expire.
-  defp put_key_lists(%{keys: keys} = context, version, opts \\ []) do
+  defp put_key_lists(context, version, opts \\ []) do
+    key_lists = build_key_lists(context, version, opts)
+    put_file(context, "/keys/intermediate", key_lists.intermediate)
+    put_file(context, "/keys/signing", key_lists.signing)
+  end
+
+  defp build_key_lists(%{keys: keys}, version, opts) do
     expires_at = opts[:expires_at] || System.system_time(:second) + @day
 
     intermediate = %{
@@ -100,16 +113,35 @@ defmodule Hex.Registry.ServerKeyListsTest do
       signing_keys: opts[:signing_keys] || [key(keys.signing)]
     }
 
-    put_file(
-      context,
-      "/keys/intermediate",
-      :mix_hex_registry.build_intermediate_keys(intermediate, [keys.root])
-    )
+    %{
+      intermediate: :mix_hex_registry.build_intermediate_keys(intermediate, [keys.root]),
+      signing: :mix_hex_registry.build_signing_keys(signing, [keys.intermediate])
+    }
+  end
 
-    put_file(
-      context,
-      "/keys/signing",
-      :mix_hex_registry.build_signing_keys(signing, [keys.intermediate])
+  # Stores key lists that expire at `expires_at` and were last updated more
+  # than 24 hours ago
+  defp store_key_lists(context, expires_at) do
+    entry =
+      context
+      |> build_key_lists(1, expires_at: expires_at)
+      |> Map.merge(%{updated_at: System.system_time(:second) - @day - 1, expires_at: expires_at})
+
+    :sys.replace_state(Registry, fn %{ets: tid} = state ->
+      :ets.insert(tid, {{:key_lists, [root_pem(context.keys.root)]}, entry})
+      state
+    end)
+  end
+
+  defp put_policy(context, name, signing_key) do
+    policy = %{repository: "acme", name: name, visibility: :VISIBILITY_PUBLIC}
+    signed = :mix_hex_registry.build_policy(policy, :none, [signing_key])
+    put_file(context, "/policies/#{name}", signed)
+  end
+
+  defp revoke_signing_key(context, new_key) do
+    put_key_lists(context, 2,
+      signing_keys: [key(context.keys.signing, %{status: :KEY_REVOKED}), key(new_key)]
     )
   end
 
@@ -296,18 +328,155 @@ defmodule Hex.Registry.ServerKeyListsTest do
 
   test "a failed update with expired stored key lists fails", context do
     put_package(context, "foo", ["1.0.0"])
-    put_key_lists(context, 1, expires_at: System.system_time(:second) + 2)
+    expires_at = System.system_time(:second) - 10
+    put_key_lists(context, 1, expires_at: expires_at)
+
+    open(fn ->
+      store_key_lists(context, expires_at)
+
+      assert_raise Mix.Error,
+                   ~r"key_list_expired, a key list expired at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and the local time is \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+                   fn -> Registry.prefetch([{"acme", "foo"}]) end
+
+      assert requests(context, "/packages/foo") == []
+    end)
+  end
+
+  test "stored key lists that expire while the update fails aren't used", context do
+    put_package(context, "foo", ["1.0.0"])
+    Agent.update(context.files, &Map.put(&1, "/keys/intermediate", {:unavailable_after, 1100}))
+
+    open(fn ->
+      store_key_lists(context, System.system_time(:second) + 1)
+
+      assert_raise Mix.Error, ~r"key_list_unavailable", fn ->
+        Registry.prefetch([{"acme", "foo"}])
+      end
+
+      refute_received {:mix_shell, :error, _}
+    end)
+  end
+
+  test "new root keys drop the cached entries of the repository", context do
+    put_package(context, "foo", ["1.0.0"])
 
     open(fn ->
       assert :ok = Registry.prefetch([{"acme", "foo"}])
       assert versions("acme", "foo") == ["1.0.0"]
 
-      Process.sleep(2100)
+      root_keys = [root_pem(generate_key())]
+      Hex.State.update!(:repos, &put_in(&1["acme"].root_keys, root_keys))
+      Hex.State.put(:offline, true)
       reopen()
 
-      assert_raise Mix.Error,
-                   ~r"key_list_expired, a key list expired at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and the local time is \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
-                   fn -> Registry.prefetch([{"acme", "foo"}]) end
+      assert_raise Mix.Error, ~r"package acme/foo is not cached locally", fn ->
+        Registry.prefetch([{"acme", "foo"}])
+      end
+
+      keys = cached_keys()
+      refute {:versions, "acme", "foo"} in keys
+      refute {:registry_etag, "acme", "foo"} in keys
+    end)
+  end
+
+  test "entries cached without root keys are dropped when the repository gets them", context do
+    put_package(context, "foo", ["1.0.0"], generate_key())
+    Hex.State.put(:unsafe_registry, true)
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == ["1.0.0"]
+
+      Hex.State.put(:unsafe_registry, false)
+      reopen()
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+      assert_raise Mix.Error, ~r"acme/foo from registry: untrusted_signature", fn ->
+        Registry.versions("acme", "foo")
+      end
+
+      assert length(requests(context, "/packages/foo")) == 2
+      refute {:versions, "acme", "foo"} in cached_keys()
+    end)
+  end
+
+  test "a revocation is written to the cache before the command fails", context do
+    put_package(context, "foo", ["1.0.0"])
+    put_package(context, "bar", ["2.0.0"])
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}, {"acme", "bar"}])
+      assert versions("acme", "bar") == ["2.0.0"]
+      age_key_lists(@day + 1)
+      reopen()
+
+      revoke_signing_key(context, generate_key())
+      put_package(context, "foo", ["1.0.0", "6.6.6"])
+
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+      assert_raise Mix.Error, ~r"untrusted_signature", fn ->
+        Registry.versions("acme", "foo")
+      end
+
+      {:ok, tid} = Registry.read_cache(Path.join(File.cwd!(), "cache.bin"))
+      written = Map.new(:ets.tab2list(tid))
+      :ets.delete(tid)
+
+      assert [stored] = for({{:key_lists, _}, stored} <- written, do: stored)
+      {_etag, intermediate} = Agent.get(context.files, & &1["/keys/intermediate"])
+      assert stored.intermediate == intermediate
+      refute Map.has_key?(written, {:versions, "acme", "foo"})
+      refute Map.has_key?(written, {:versions, "acme", "bar"})
+      refute Map.has_key?(written, {:registry_etag, "acme", "bar"})
+    end)
+  end
+
+  test "a policy that was read and is rejected after a revocation fails the command", context do
+    put_package(context, "foo", ["1.0.0"])
+    put_policy(context, "strict", context.keys.signing)
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == ["1.0.0"]
+      reopen()
+
+      assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+      assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+
+      new_key = generate_key()
+      revoke_signing_key(context, new_key)
+      put_package(context, "bar", ["2.0.0"], new_key)
+      assert :ok = Registry.prefetch([{"acme", "bar"}])
+
+      message = ~r"Failed to fetch policy acme/strict from registry: untrusted_signature"
+      assert_raise Mix.Error, message, fn -> Registry.versions("acme", "bar") end
+      assert_raise Mix.Error, message, fn -> Registry.prefetch([{"acme", "baz"}]) end
+      assert_raise Mix.Error, message, fn -> Registry.prefetch_policies([{"acme", "other"}]) end
+    end)
+  end
+
+  test "a policy that was read and verifies after a revocation is replaced", context do
+    put_package(context, "foo", ["1.0.0"])
+    put_policy(context, "strict", context.keys.signing)
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == ["1.0.0"]
+      reopen()
+
+      assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+      assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+
+      new_key = generate_key()
+      revoke_signing_key(context, new_key)
+      put_policy(context, "strict", new_key)
+      put_package(context, "bar", ["2.0.0"], new_key)
+
+      assert :ok = Registry.prefetch([{"acme", "bar"}])
+      assert versions("acme", "bar") == ["2.0.0"]
+      assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+      assert length(requests(context, "/policies/strict")) == 2
     end)
   end
 

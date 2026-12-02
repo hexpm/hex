@@ -40,7 +40,8 @@ defmodule Mix.Tasks.Hex.Repo do
     * `--root-key PATH` - Path to a root public key of the repository. The registry is then
       verified with the repository's key lists, which the root keys sign, instead of with
       a single public key. Can be given more than once. Can't be combined with `--public-key`
-      or `--fetch-public-key` (optional).
+      or `--fetch-public-key`. An organization repository (`NAME:ORGANIZATION`) uses the root
+      keys of the repository `NAME` (optional).
 
     * `--auth-key KEY` - Key used to authenticate HTTP requests to repository (optional).
       Hex.pm organization repositories (`hexpm:ORGANIZATION`) don't use it, authenticate
@@ -163,7 +164,7 @@ defmodule Mix.Tasks.Hex.Repo do
 
   defp add(name, url, opts) do
     check_auth_key(name, url, opts)
-    {root_keys, opts} = read_root_keys(opts, [:public_key, :fetch_public_key])
+    {root_keys, opts} = read_root_keys(name, opts, [:public_key, :fetch_public_key])
     # Default oauth_exchange to true for hexpm/repo.hex.pm, false for others
     default_oauth_exchange = name == "hexpm"
     oauth_exchange = Keyword.get(opts, :oauth_exchange, default_oauth_exchange)
@@ -200,7 +201,7 @@ defmodule Mix.Tasks.Hex.Repo do
 
   defp set(name, opts) do
     check_auth_key(name, opts[:url] || get_in(Hex.State.fetch!(:repos), [name, :url]), opts)
-    {root_keys, opts} = read_root_keys(opts, [:public_key])
+    {root_keys, opts} = read_root_keys(name, opts, [:public_key])
 
     opts =
       cond do
@@ -291,12 +292,20 @@ defmodule Mix.Tasks.Hex.Repo do
   end
 
   # A repository has either root keys or a single public key
-  defp read_root_keys(opts, exclusive) do
+  defp read_root_keys(name, opts, exclusive) do
     {paths, opts} = Keyword.pop_values(opts, :root_key)
 
     cond do
       paths == [] ->
         {nil, opts}
+
+      match?([_repo, _organization], String.split(name, ":", parts: 2)) ->
+        [repo, _organization] = String.split(name, ":", parts: 2)
+
+        Mix.raise(
+          "Hex verifies an organization repository with the root keys of its repository. " <>
+            "Set them with `mix hex.repo set #{repo} --root-key PATH` instead"
+        )
 
       option = Enum.find(exclusive, &opts[&1]) ->
         option = String.replace(Atom.to_string(option), "_", "-")

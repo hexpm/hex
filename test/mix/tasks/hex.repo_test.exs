@@ -346,6 +346,32 @@ defmodule Mix.Tasks.Hex.RepoTest do
       end)
     end
 
+    test "--root-key is refused for an organization repository" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        write_root_key("root.pem")
+        File.write!("public_key.pem", @public_key)
+        message = ~r"Set them with `mix hex.repo set reponame --root-key PATH` instead"
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(add reponame:org url --root-key root.pem))
+        end
+
+        refute Map.has_key?(Hex.State.fetch!(:repos), "reponame:org")
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame:org url --public-key public_key.pem))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame:org --root-key root.pem))
+        end
+
+        assert Hex.Repo.get_repo("reponame:org").public_key == @public_key
+        assert Hex.Config.read()[:"$repos"]["reponame:org"].public_key == @public_key
+      end)
+    end
+
     test "a root key has to be an ECDSA P-256 public key" do
       in_tmp(fn ->
         Hex.State.put(:config_home, File.cwd!())

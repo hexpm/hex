@@ -280,6 +280,12 @@ defmodule Hex.Registry.Server do
       # The sets of root keys whose key lists were updated since the registry
       # was opened
       key_lists_updated: MapSet.new(),
+      # The policies that were returned to a caller since the registry was
+      # opened
+      read_policies: MapSet.new(),
+      # Set when a policy that a caller already read was dropped and its file
+      # was then rejected. Every later call fails with this message.
+      error: nil,
       constraints: %{}
     }
   end
@@ -352,7 +358,8 @@ defmodule Hex.Registry.Server do
       prefetch_offline(packages, state)
     else
       case update_stale_key_lists(packages, state) do
-        {:ok, state} -> prefetch_online(packages, state)
+        {:ok, %{error: nil} = state} -> prefetch_online(packages, state)
+        {:ok, %{error: message} = state} -> {:reply, {:error, message}, state}
         {:error, message, state} -> {:reply, {:error, message}, state}
       end
     end
@@ -372,17 +379,22 @@ defmodule Hex.Registry.Server do
       prefetch_policies_offline(refs, state)
     else
       case update_stale_key_lists(refs, state) do
-        {:ok, state} -> prefetch_policies_online(refs, state)
+        {:ok, %{error: nil} = state} -> prefetch_policies_online(refs, state)
+        {:ok, %{error: message} = state} -> {:reply, {:error, message}, state}
         {:error, message, state} -> {:reply, {:error, message}, state}
       end
     end
   end
 
   def handle_call({:policy, repo, name}, from, state) do
-    maybe_wait_policy({repo, name}, from, state, fn ->
+    maybe_wait_policy({repo, name}, from, state, fn state ->
       case lookup(state.ets, {:policy, repo || "hexpm", name}) do
-        nil -> :error
-        decoded -> {:ok, decoded}
+        nil ->
+          {:error, state}
+
+        decoded ->
+          read = MapSet.put(state.read_policies, {repo || "hexpm", name})
+          {{:ok, decoded}, %{state | read_policies: read}}
       end
     end)
   end
@@ -678,19 +690,29 @@ defmodule Hex.Registry.Server do
     |> Enum.map(fn {repo, _package} -> repo || "hexpm" end)
     |> Enum.uniq()
     |> Enum.reduce(state, fn repo, state ->
-      config = Hex.Repo.get_repo(repo)
-      url = config.url
+      marker = repo_marker(repo)
 
       case :ets.lookup(ets, {:repo, repo}) do
-        [{_key, ^url}] ->
+        [{_key, ^marker}] ->
           state
 
         cached ->
           if cached != [], do: purge_repo(repo, ets)
-          :ets.insert(ets, {{:repo, repo}, url})
+          :ets.insert(ets, {{:repo, repo}, marker})
           %{state | dirty: true}
       end
     end)
+  end
+
+  # The cached entries of a repository are valid for its URL and for the root
+  # keys its registry files were verified with
+  defp repo_marker(repo) do
+    url = Hex.Repo.get_repo(repo).url
+
+    case Hex.Repo.root_keys(repo) do
+      nil -> url
+      root_keys -> {url, root_keys}
+    end
   end
 
   # :ets.fun2ms(fn
@@ -878,20 +900,24 @@ defmodule Hex.Registry.Server do
   defp update_key_lists(repo, root_keys, %{ets: tid} = state) do
     state = %{state | key_lists_updated: MapSet.put(state.key_lists_updated, root_keys)}
     stored = lookup(tid, {:key_lists, root_keys})
-    now = System.system_time(:second)
+    updated_at = System.system_time(:second)
+    # The key lists of an organization's repository are the ones of the
+    # repository it belongs to
     [repo | _] = String.split(repo, ":", parts: 2)
 
     case Hex.Repo.update_key_lists(repo, stored && Map.take(stored, [:intermediate, :signing])) do
       {:ok, key_lists, info} ->
         expires_at = key_lists_expires_at(key_lists)
-        entry = Map.merge(key_lists, %{updated_at: now, expires_at: expires_at})
+        entry = Map.merge(key_lists, %{updated_at: updated_at, expires_at: expires_at})
         :ets.insert(tid, {{:key_lists, root_keys}, entry})
         state = %{state | dirty: true}
-        state = if info.revoked, do: drop_cached_entries(root_keys, state), else: state
+        state = if info.revoked, do: revoke_cached_entries(root_keys, state), else: state
         if info.root_keys_retiring, do: warn_root_keys_retiring(repo, info.retires_at)
         {:ok, state}
 
       {:error, reason} ->
+        now = System.system_time(:second)
+
         message =
           "Failed to update the registry key lists of repository #{repo}: " <>
             key_list_error_message(reason, now)
@@ -920,6 +946,15 @@ defmodule Hex.Registry.Server do
     expires_at
   end
 
+  # The key lists and the cache without the dropped entries are written at
+  # once, so a command that fails later doesn't leave the entries and the
+  # lists that trust them for the next one
+  defp revoke_cached_entries(root_keys, state) do
+    state = drop_cached_entries(root_keys, state)
+    write_cache(state.ets, state.path)
+    state
+  end
+
   # A key that signed cached entries was revoked, so the entries of every
   # repository with these root keys are dropped. The ones that were fetched
   # since the registry was opened are fetched again.
@@ -933,6 +968,8 @@ defmodule Hex.Registry.Server do
 
     packages = Enum.filter(state.fetched, &refetch?(&1, :package, repos, state))
     policies = Enum.filter(state.fetched_policies, &refetch?(&1, :policy, repos, state))
+    {read_policies, policies} = Enum.split_with(policies, &(&1 in state.read_policies))
+    state = Enum.reduce(read_policies, state, &refetch_read_policy/2)
 
     state =
       Enum.reduce(packages, state, fn {repo, name}, state -> fetch_package(repo, name, state) end)
@@ -947,6 +984,20 @@ defmodule Hex.Registry.Server do
         fetched_policies: MapSet.difference(state.fetched_policies, MapSet.new(policies)),
         pending_policies: MapSet.union(state.pending_policies, MapSet.new(policies))
     }
+  end
+
+  # A caller has the dropped policy, so its file is fetched again before any
+  # other call is answered, and the calls fail when the file is rejected
+  defp refetch_read_policy({repo, name}, state) do
+    key_lists = key_lists(repo, state)
+    result = Hex.Repo.get_policy(repo, name, nil, key_lists)
+    state = put_request(state, {:policy, repo, name}, nil, key_lists)
+    {:noreply, state} = handle_info({:get_policy, repo, name, result}, state)
+
+    case state.rejected do
+      %{{:policy, ^repo, ^name} => message} -> %{state | error: state.error || message}
+      %{} -> state
+    end
   end
 
   defp refetch?({repo, name} = ref, kind, repos, state) do
@@ -1246,6 +1297,9 @@ defmodule Hex.Registry.Server do
 
   # A fun that needs the state, such as one parsing dependencies, takes it
   # and returns it with the reply
+  defp run_waiting(_ref, _fun, %{error: message} = state) when message != nil,
+    do: {{:rejected, message}, state}
+
   defp run_waiting(ref, fun, state) do
     case state.rejected do
       %{^ref => message} -> {{:rejected, message}, state}
