@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (476f349), do not edit manually
+%% Vendored from hex_core v0.21.1 (0c6508f), do not edit manually
 
 %% @doc
 %% httpc-based implementation of {@link mix_hex_http} contract.

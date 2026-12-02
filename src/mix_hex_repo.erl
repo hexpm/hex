@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (476f349), do not edit manually
+%% Vendored from hex_core v0.21.1 (0c6508f), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -490,20 +490,21 @@ key_lists_opts(RootKeys, Config) ->
 
 %% @private
 root_keys(RootKeys) ->
-    [
-        #{
-            algorithm => 'KEY_ALGORITHM_ECDSA_P256_SHA256',
-            public_key => root_key_der(RootKey),
-            status => 'KEY_ACTIVE'
-        }
-     || RootKey <- RootKeys
-    ].
+    [root_key(RootKey) || RootKey <- RootKeys].
 
 %% @private
-root_key_der(Pem) ->
+%% A root key is a P-256 or a P-384 key
+root_key(Pem) ->
     case public_key:pem_decode(Pem) of
-        [{'SubjectPublicKeyInfo', Der, not_encrypted}] -> Der;
-        _ -> erlang:error({bad_root_key, Pem})
+        [{'SubjectPublicKeyInfo', Der, not_encrypted}] ->
+            case mix_hex_registry:public_key_algorithm(Der) of
+                {ok, Algorithm} ->
+                    #{algorithm => Algorithm, public_key => Der, status => 'KEY_ACTIVE'};
+                error ->
+                    erlang:error({bad_root_key, Pem})
+            end;
+        _ ->
+            erlang:error({bad_root_key, Pem})
     end.
 
 %% @private

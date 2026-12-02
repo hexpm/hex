@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (476f349), do not edit manually
+%% Vendored from hex_core v0.21.1 (0c6508f), do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -48,7 +48,8 @@
 %% * `repo_public_key' - Public key used to verify the repository signature
 %%   (defaults to hexpm public key `https://hex.pm/docs/public_keys').
 %%
-%% * `repo_root_keys' - List of PEM-encoded root public keys. When set, registry
+%% * `repo_root_keys' - List of PEM-encoded root public keys, ECDSA P-256 or
+%%   P-384. When set, registry
 %%   resources are verified with the key lists in `repo_key_lists' and
 %%   `repo_public_key' isn't used (default: `undefined').
 %%
