@@ -488,6 +488,7 @@ defmodule Hex.Registry.Server do
 
     case check_result({:package, repo, package}, result, state) do
       {:refetch, state} -> {:noreply, fetch_package(repo, package, state)}
+      {:refetch_full, state} -> {:noreply, fetch_package(repo, package, state, false)}
       {:ok, state} -> package_fetched(repo, package, result, state)
     end
   end
@@ -497,6 +498,7 @@ defmodule Hex.Registry.Server do
 
     case check_result({:policy, repo, name}, result, state) do
       {:refetch, state} -> {:noreply, fetch_policy(repo, name, state)}
+      {:refetch_full, state} -> {:noreply, fetch_policy(repo, name, state, false)}
       {:ok, state} -> policy_fetched(repo, name, result, state)
     end
   end
@@ -724,10 +726,12 @@ defmodule Hex.Registry.Server do
   #   {{:advisories, ^repo, _package, _version}, _} -> true
   #   {{:published_at, ^repo, _package, _version}, _} -> true
   #   {{:registry_etag, ^repo, _package}, _} -> true
+  #   {{:registry_hash, ^repo, _package}, _} -> true
   #   {{:timestamp, ^repo, _package}, _} -> true
   #   {{:timestamp, ^repo, _package, _version}, _} -> true
   #   {{:policy, ^repo, _name}, _} -> true
   #   {{:policy_etag, ^repo, _name}, _} -> true
+  #   {{:policy_hash, ^repo, _name}, _} -> true
   #   _ -> false
   # end)
 
@@ -741,10 +745,12 @@ defmodule Hex.Registry.Server do
       {{{:advisories, :"$1", :"$2", :"$3"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:published_at, :"$1", :"$2", :"$3"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:registry_etag, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
+      {{{:registry_hash, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:timestamp, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:timestamp, :"$1", :"$2", :"$3"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:policy, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:policy_etag, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
+      {{{:policy_hash, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {:_, [], [false]}
     ]
   end
@@ -764,26 +770,52 @@ defmodule Hex.Registry.Server do
     {:reply, :ok, state}
   end
 
-  defp fetch_package(repo, package, state) do
-    etag = package_etag(repo, package, state)
+  # A fetch that isn't conditional is sent without the ETag and the payload
+  # hash of the cached entry
+  defp fetch_package(repo, package, state, conditional? \\ true) do
+    {etag, payload_hash} = cached_entry({:package, repo, package}, state, conditional?)
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:registry, repo, package}, [await: false], fn ->
-      {:get_package, repo, package, Hex.Repo.get_package(repo, package, etag, key_lists)}
+      result = Hex.Repo.get_package(repo, package, etag, key_lists, payload_hash)
+      {:get_package, repo, package, result}
     end)
 
     put_request(state, {:package, repo, package}, etag, key_lists)
   end
 
-  defp fetch_policy(repo, name, state) do
-    etag = policy_etag(repo, name, state)
+  defp fetch_policy(repo, name, state, conditional? \\ true) do
+    {etag, payload_hash} = cached_entry({:policy, repo, name}, state, conditional?)
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:policy, repo, name}, [await: false], fn ->
-      {:get_policy, repo, name, Hex.Repo.get_policy(repo, name, etag, key_lists)}
+      result = Hex.Repo.get_policy(repo, name, etag, key_lists, payload_hash)
+      {:get_policy, repo, name, result}
     end)
 
     put_request(state, {:policy, repo, name}, etag, key_lists)
+  end
+
+  # The ETag of a cached entry and the hash of its payload. The freshness
+  # header of a 304 from a repository with root keys is checked against the
+  # hash, so an entry of such a repository without a hash is fetched in full.
+  defp cached_entry(_ref, _state, false), do: {nil, nil}
+
+  defp cached_entry({kind, repo, name}, %{ets: tid}, true) do
+    {etag_key, hash_key} =
+      case kind do
+        :package -> {{:registry_etag, repo, name}, {:registry_hash, repo, name}}
+        :policy -> {{:policy_etag, repo, name}, {:policy_hash, repo, name}}
+      end
+
+    etag = lookup(tid, etag_key)
+    payload_hash = lookup(tid, hash_key)
+
+    if payload_hash == nil and Hex.Repo.root_keys(repo) != nil do
+      {nil, nil}
+    else
+      {etag, payload_hash}
+    end
   end
 
   defp put_request(state, ref, etag, key_lists) do
@@ -792,14 +824,19 @@ defmodule Hex.Registry.Server do
 
   # Decides what happens with the response for a registry file. A response
   # that depends on key lists or a cached entry that were replaced or dropped
-  # while the request was in flight is fetched again. So is a file that
-  # doesn't verify, after the one key list update of the command. A file that
-  # still doesn't verify is rejected, and no cached entry is used in its place.
+  # while the request was in flight is fetched again. So is a response whose
+  # signature or freshness header doesn't verify, after the one key list
+  # update of the command. A response without a valid freshness header to a
+  # request with the ETag of a cached entry is then fetched once more in full.
+  # A response that still doesn't verify is rejected. The cached entry stays
+  # in the cache and isn't used in its place.
   defp check_result({_kind, repo, _name} = ref, result, state) do
     {request, requests} = Map.pop(state.requests, ref, %{etag: nil, key_lists: nil})
     state = %{state | requests: requests}
     root_keys = Hex.Repo.root_keys(repo)
-    untrusted? = result == {:error, :untrusted_signature}
+
+    untrusted? =
+      result in [{:error, :untrusted_signature}, {:error, :untrusted_freshness}]
 
     cond do
       match?({:ok, {304, _, _}}, result) and request.etag != nil and not cached?(ref, state) ->
@@ -808,7 +845,7 @@ defmodule Hex.Registry.Server do
       root_keys == nil ->
         {:ok, state}
 
-      request.key_lists != key_lists(repo, state) and (untrusted? or success?(result)) ->
+      request.key_lists != key_lists(repo, state) and (untrusted? or verified?(result)) ->
         {:refetch, state}
 
       untrusted? and root_keys not in state.key_lists_updated ->
@@ -817,16 +854,26 @@ defmodule Hex.Registry.Server do
           {:error, message, state} -> {:ok, reject(ref, message, state)}
         end
 
+      result == {:error, :untrusted_freshness} and request.etag != nil ->
+        {:refetch_full, state}
+
       untrusted? ->
-        {:ok, reject(ref, untrusted_signature_message(ref), state)}
+        {:error, reason} = result
+        {:ok, reject(ref, rejected_message(ref, reason), state)}
+
+      match?({:error, {:freshness_expired, _expires_at}}, result) ->
+        {:error, reason} = result
+        {:ok, reject(ref, rejected_message(ref, reason), state)}
 
       true ->
         {:ok, state}
     end
   end
 
-  defp success?({:ok, {code, _headers, _body}}), do: code in 200..299
-  defp success?(_result), do: false
+  # A registry file or a 304 for the cached entry, which hex_core verified
+  # with the key lists of the request
+  defp verified?({:ok, {code, _headers, _body}}), do: code in 200..299 or code == 304
+  defp verified?(_result), do: false
 
   defp cached?({:package, repo, package}, %{ets: tid}),
     do: :ets.member(tid, {:versions, repo, package})
@@ -839,17 +886,35 @@ defmodule Hex.Registry.Server do
 
   defp rejected?(ref, state), do: Map.has_key?(state.rejected, ref)
 
-  defp untrusted_signature_message({kind, repo, name}) do
+  defp rejected_message({kind, repo, name}, reason) do
     file =
       case kind do
         :package -> "record for #{Hex.Utils.package_name(repo, name)}"
         :policy -> "policy #{repo}/#{name}"
       end
 
-    "Failed to fetch #{file} from registry: untrusted_signature. The registry file isn't " <>
+    "Failed to fetch #{file} from registry: " <> rejected_reason(reason)
+  end
+
+  defp rejected_reason(:untrusted_signature) do
+    "untrusted_signature. The registry file isn't " <>
       "signed by a key from the key lists of the repository. This may happen because a " <>
       "proxy or some entity is interfering with the download. " <>
       "Set HEX_UNSAFE_REGISTRY=1 to disable this check and allow insecure package downloads."
+  end
+
+  defp rejected_reason(:untrusted_freshness) do
+    "untrusted_freshness. The response has no freshness header that a freshness key of " <>
+      "the repository signed for this registry file. This may happen because a proxy or " <>
+      "some entity is interfering with the download or serves an old registry file. " <>
+      "Set HEX_UNSAFE_REGISTRY=1 to disable this check and allow insecure package downloads."
+  end
+
+  defp rejected_reason({:freshness_expired, expires_at}) do
+    "freshness_expired, the freshness header of the response expired at " <>
+      "#{format_time(expires_at)} and the local time is " <>
+      "#{format_time(System.system_time(:second))}. " <>
+      "A wrong clock on this machine causes the same error"
   end
 
   # The key lists of a repository with root keys are updated at most once
@@ -990,7 +1055,7 @@ defmodule Hex.Registry.Server do
   # other call is answered, and the calls fail when the file is rejected
   defp refetch_read_policy({repo, name}, state) do
     key_lists = key_lists(repo, state)
-    result = Hex.Repo.get_policy(repo, name, nil, key_lists)
+    result = Hex.Repo.get_policy(repo, name, nil, key_lists, nil)
     state = put_request(state, {:policy, repo, name}, nil, key_lists)
     {:noreply, state} = handle_info({:get_policy, repo, name, result}, state)
 
@@ -1148,6 +1213,10 @@ defmodule Hex.Registry.Server do
       :ets.insert(tid, {{:registry_etag, repo, package}, etag})
     end
 
+    if payload_hash = headers["x-hex-payload-hash"] do
+      :ets.insert(tid, {{:registry_hash, repo, package}, payload_hash})
+    end
+
     :written
   end
 
@@ -1164,9 +1233,14 @@ defmodule Hex.Registry.Server do
   defp write_policy_result({:ok, {code, headers, decoded}}, repo, name, %{ets: tid})
        when code in 200..299 and is_map(decoded) do
     :ets.insert(tid, {{:policy, repo, name}, decoded})
+    :ets.delete(tid, {:policy_hash, repo, name})
 
     if etag = headers["etag"] do
       :ets.insert(tid, {{:policy_etag, repo, name}, etag})
+    end
+
+    if payload_hash = headers["x-hex-payload-hash"] do
+      :ets.insert(tid, {{:policy_hash, repo, name}, payload_hash})
     end
 
     :written
@@ -1359,20 +1433,6 @@ defmodule Hex.Registry.Server do
     wait_pending(state, fun)
   end
 
-  defp package_etag(repo, package, %{ets: tid}) do
-    case :ets.lookup(tid, {:registry_etag, repo, package}) do
-      [{_, etag}] -> etag
-      [] -> nil
-    end
-  end
-
-  defp policy_etag(repo, name, %{ets: tid}) do
-    case :ets.lookup(tid, {:policy_etag, repo, name}) do
-      [{_, etag}] -> etag
-      [] -> nil
-    end
-  end
-
   defp path do
     Path.join(Hex.State.fetch!(:cache_home), @filename)
   end
@@ -1383,6 +1443,7 @@ defmodule Hex.Registry.Server do
 
   defp delete_package(repo, package, tid) do
     :ets.delete(tid, {:registry_etag, repo, package})
+    :ets.delete(tid, {:registry_hash, repo, package})
     :ets.delete(tid, {:timestamp, repo, package})
     versions = lookup(tid, {:versions, repo, package}) || []
     :ets.delete(tid, {:versions, repo, package})

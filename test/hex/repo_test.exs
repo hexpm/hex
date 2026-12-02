@@ -2,10 +2,10 @@ defmodule Hex.RepoTest do
   use HexTest.IntegrationCase
 
   test "get_package/3" do
-    assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+    assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
     assert_raise Mix.Error, ~r"Unknown repository \"bad\"", fn ->
-      Hex.Repo.get_package("bad", "postgrex", "", nil)
+      Hex.Repo.get_package("bad", "postgrex", "", nil, nil)
     end
   end
 
@@ -498,7 +498,7 @@ defmodule Hex.RepoTest do
     Hex.State.put(:repos_key, auth[:key])
 
     try do
-      Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
     rescue
       _ -> :ok
     end
@@ -524,7 +524,7 @@ defmodule Hex.RepoTest do
     hexpm = %{hexpm | auth_key: auth[:key]}
     Hex.State.put(:repos, %{repos | "hexpm" => hexpm})
 
-    assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+    assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
     repos_after = Hex.State.fetch!(:repos)
     assert Map.get(repos_after["hexpm"], :oauth_token) == nil
@@ -892,11 +892,11 @@ defmodule Hex.RepoTest do
 
   describe "get_package/3" do
     test "from public repo" do
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "ex_doc", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "ex_doc", "", nil, nil)
     end
 
     test "from organization repo" do
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm:testorg", "foo", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm:testorg", "foo", "", nil, nil)
     end
   end
 
@@ -916,7 +916,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"].auth_key, api_key)
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
     end
 
     test "caches OAuth token and reuses it for subsequent requests" do
@@ -930,7 +930,7 @@ defmodule Hex.RepoTest do
       repos_before = Hex.State.fetch!(:repos)
       assert Map.get(repos_before["hexpm"], :oauth_token) == nil
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after = Hex.State.fetch!(:repos)
       token_data = repos_after["hexpm"].oauth_token
@@ -939,7 +939,7 @@ defmodule Hex.RepoTest do
       assert is_integer(token_data[:expires_at])
       first_token = token_data[:access_token]
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after_2 = Hex.State.fetch!(:repos)
       reused_token = repos_after_2["hexpm"].oauth_token[:access_token]
@@ -960,7 +960,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"], Map.put(repos["hexpm"], :oauth_token, expired_token_data))
       Hex.Config.update_repos(repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after = Hex.State.fetch!(:repos)
       new_token = repos_after["hexpm"].oauth_token[:access_token]
@@ -984,7 +984,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"], Map.put(repos["hexpm"], :oauth_exchange, false))
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after = Hex.State.fetch!(:repos)
       assert Map.get(repos_after["hexpm"], :oauth_token) == nil
@@ -1004,7 +1004,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"].auth_key, api_key1)
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after1 = Hex.State.fetch!(:repos)
       token1 = repos_after1["hexpm"].oauth_token[:access_token]
@@ -1014,7 +1014,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"], Map.delete(repos["hexpm"], :oauth_token))
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after2 = Hex.State.fetch!(:repos)
       token2 = repos_after2["hexpm"].oauth_token[:access_token]
@@ -1028,7 +1028,7 @@ defmodule Hex.RepoTest do
       Hex.State.put(:repos, repos)
 
       assert_raise RuntimeError, ~r/Failed to exchange API key for OAuth token/, fn ->
-        Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+        Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
       end
     end
 
@@ -1046,7 +1046,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"], Map.put(repos["hexpm"], :oauth_token, almost_expired_token))
       Hex.Config.update_repos(repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after = Hex.State.fetch!(:repos)
       new_token = repos_after["hexpm"].oauth_token[:access_token]
@@ -1070,7 +1070,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"].auth_key, nil)
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
     end
 
     test "continues without auth when no API key or OAuth token available" do
@@ -1080,7 +1080,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"].auth_key, nil)
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
     end
 
     test "prefers API key exchange over device flow token" do
@@ -1108,7 +1108,7 @@ defmodule Hex.RepoTest do
       repos = put_in(repos["hexpm"].auth_key, api_key)
       Hex.State.put(:repos, repos)
 
-      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+      assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
       repos_after = Hex.State.fetch!(:repos)
       assert repos_after["hexpm"].oauth_token != nil
@@ -1131,7 +1131,7 @@ defmodule Hex.RepoTest do
       Hex.State.put(:repos, repos)
 
       assert_raise RuntimeError, ~r/Failed to exchange API key for OAuth token/, fn ->
-        Hex.Repo.get_package("hexpm", "postgrex", "", nil)
+        Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
       end
     end
   end

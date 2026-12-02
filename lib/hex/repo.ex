@@ -291,16 +291,24 @@ defmodule Hex.Repo do
   defp merge_values(:undefined, right), do: right
   defp merge_values(left, _right), do: left
 
-  def get_package(repo, package, etag, key_lists) do
+  def get_package(repo, package, etag, key_lists, payload_hash) do
     repo_config = get_repo(repo)
-    config = build_hex_core_config(repo_config, repo, etag) |> put_key_lists(key_lists)
+
+    config =
+      build_hex_core_config(repo_config, repo, etag)
+      |> put_key_lists(key_lists)
+      |> put_payload_hash(payload_hash)
 
     Hex.Auth.with_repo(config, &:mix_hex_repo.get_package(&1, package), optional: true)
   end
 
-  def get_policy(repo, name, etag, key_lists) do
+  def get_policy(repo, name, etag, key_lists, payload_hash) do
     repo_config = get_repo(repo)
-    config = build_hex_core_config(repo_config, repo, etag) |> put_key_lists(key_lists)
+
+    config =
+      build_hex_core_config(repo_config, repo, etag)
+      |> put_key_lists(key_lists)
+      |> put_payload_hash(payload_hash)
 
     Hex.Auth.with_repo(config, &:mix_hex_repo.get_policy(&1, name), optional: true)
   end
@@ -328,6 +336,10 @@ defmodule Hex.Repo do
     |> put_key_lists(key_lists)
     |> :mix_hex_repo.update_key_lists()
   end
+
+  # The hash of the cached payload that the ETag is for
+  defp put_payload_hash(config, nil), do: config
+  defp put_payload_hash(config, hash), do: %{config | repo_payload_hash: hash}
 
   defp put_key_lists(config, nil), do: config
   defp put_key_lists(config, key_lists), do: %{config | repo_key_lists: key_lists}
