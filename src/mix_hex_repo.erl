@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (10707bf), do not edit manually
+%% Vendored from hex_core v0.21.1 (3e275ba), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -13,6 +13,7 @@
     get_docs/3,
     get_docs_to_file/4,
     get_public_key/1,
+    update_key_lists/1,
     get_hex_installs/1,
     fingerprint/1,
     fingerprint_equal/2
@@ -40,7 +41,7 @@ get_names(Config) when is_map(Config) ->
     Decoder = fun(Data) ->
         mix_hex_registry:decode_names(Data, verify_repo(Config))
     end,
-    get_protobuf(Config, ["names"], Decoder).
+    get_protobuf(Config, names, ["names"], Decoder).
 
 %% @doc
 %% Gets versions resource from the repository.
@@ -62,7 +63,7 @@ get_versions(Config) when is_map(Config) ->
     Decoder = fun(Data) ->
         mix_hex_registry:decode_versions(Data, verify_repo(Config))
     end,
-    get_protobuf(Config, ["versions"], Decoder).
+    get_protobuf(Config, versions, ["versions"], Decoder).
 
 %% @doc
 %% Gets package resource from the repository.
@@ -89,7 +90,7 @@ get_package(Config, Name) when is_binary(Name) and is_map(Config) ->
             false -> mix_hex_registry:decode_package(Data, no_verify, no_verify)
         end
     end,
-    get_protobuf(Config, ["packages", Name], Decoder).
+    get_protobuf(Config, package, ["packages", Name], Decoder).
 
 %% @doc
 %% Gets policy resource from the repository.
@@ -118,7 +119,7 @@ get_policy(Config, Name) when is_binary(Name) and is_map(Config) ->
             false -> mix_hex_registry:decode_policy(Data, no_verify, no_verify)
         end
     end,
-    get_protobuf(Config, ["policies", Name], Decoder).
+    get_protobuf(Config, policy, ["policies", Name], Decoder).
 
 %% @doc
 %% Gets tarball from the repository.
@@ -220,6 +221,37 @@ get_public_key(Config) ->
     end.
 
 %% @doc
+%% Gets the key lists from the repository, the files `keys/intermediate' and
+%% `keys/signing', and checks them against the `repo_root_keys',
+%% `repo_min_key_list_version' and `repo_key_lists' of the config.
+%%
+%% Returns `{error, key_list_unavailable}' when a file can't be fetched.
+%%
+%% Returns the key lists to store and to pass as `repo_key_lists' from then
+%% on. See {@link mix_hex_registry:update_key_lists/3} for the second map of the
+%% result and for the errors.
+%%
+%% Examples:
+%%
+%% ```
+%% > {ok, KeyLists, _} = mix_hex_repo:update_key_lists(Config),
+%% > mix_hex_repo:get_names(Config#{repo_key_lists => KeyLists}).
+%% '''
+%% @end
+update_key_lists(#{repo_root_keys := RootKeys} = Config) when is_list(RootKeys) ->
+    case get_key_lists(Config) of
+        {ok, Fetched} ->
+            Stored =
+                case maps:get(repo_key_lists, Config, undefined) of
+                    undefined -> none;
+                    KeyLists -> KeyLists
+                end,
+            mix_hex_registry:update_key_lists(Fetched, Stored, key_lists_opts(RootKeys, Config));
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @doc
 %% Gets Hex installation versions CSV from repository.
 %%
 %% Examples:
@@ -313,15 +345,14 @@ get_to_file(Config, URI, Headers, Filename) ->
     mix_hex_http:request_to_file(Config, get, URI, Headers, undefined, Filename).
 
 %% @private
-get_protobuf(Config, Segments, Decoder) ->
-    PublicKey = maps:get(repo_public_key, Config),
+get_protobuf(Config, Resource, Segments, Decoder) ->
     ReqHeaders = make_headers(Config),
 
     case get(Config, build_url(Config, Segments), ReqHeaders) of
         {ok, {200, RespHeaders, Compressed}} ->
             case mix_hex_registry:gunzip(Compressed, registry_max_uncompressed_size(Config)) of
                 {ok, Signed} ->
-                    case decode(Signed, PublicKey, Decoder, Config) of
+                    case decode(Signed, Resource, Decoder, Config) of
                         {ok, Decoded} ->
                             {ok, {200, RespHeaders, Decoded}};
                         {error, _} = Error ->
@@ -335,20 +366,94 @@ get_protobuf(Config, Segments, Decoder) ->
     end.
 
 %% @private
-decode(Signed, PublicKey, Decoder, Config) ->
+decode(Signed, Resource, Decoder, Config) ->
     Verify = maps:get(repo_verify, Config, true),
 
-    case Verify of
-        true ->
+    case {Verify, maps:get(repo_root_keys, Config, undefined)} of
+        {true, undefined} ->
+            PublicKey = maps:get(repo_public_key, Config),
             case mix_hex_registry:decode_and_verify_signed(Signed, PublicKey) of
                 {ok, Payload} ->
                     Decoder(Payload);
                 Other ->
                     Other
             end;
-        false ->
+        {true, RootKeys} ->
+            case verify_with_key_lists(Signed, Resource, RootKeys, Config) of
+                {ok, Payload} ->
+                    Decoder(Payload);
+                Other ->
+                    Other
+            end;
+        {false, _} ->
             #{payload := Payload} = mix_hex_registry:decode_signed(Signed),
             Decoder(Payload)
+    end.
+
+%% @private
+%% A repository with root keys is verified with the stored key lists only.
+%% Its `repo_public_key' and the RSA signature of the resource aren't read.
+verify_with_key_lists(Signed, Resource, RootKeys, Config) ->
+    case maps:get(repo_key_lists, Config, undefined) of
+        #{intermediate := _, signing := _} = KeyLists ->
+            case mix_hex_registry:unpack_key_lists(KeyLists, key_lists_opts(RootKeys, Config)) of
+                {ok, #{signing_keys := SigningKeys}} ->
+                    case mix_hex_registry:decode_and_verify_signatures(Signed, Resource, SigningKeys) of
+                        {ok, Payload} -> {ok, Payload};
+                        {error, bad_signature} -> {error, untrusted_signature}
+                    end;
+                {error, _} ->
+                    {error, untrusted_signature}
+            end;
+        undefined ->
+            {error, untrusted_signature}
+    end.
+
+%% @private
+key_lists_opts(RootKeys, Config) ->
+    #{
+        root_keys => root_keys(RootKeys),
+        min_version => maps:get(repo_min_key_list_version, Config, 0)
+    }.
+
+%% @private
+root_keys(RootKeys) ->
+    [
+        #{
+            algorithm => 'KEY_ALGORITHM_ECDSA_P256_SHA256',
+            public_key => root_key_der(RootKey),
+            status => 'KEY_ACTIVE'
+        }
+     || RootKey <- RootKeys
+    ].
+
+%% @private
+root_key_der(Pem) ->
+    case public_key:pem_decode(Pem) of
+        [{'SubjectPublicKeyInfo', Der, not_encrypted}] -> Der;
+        _ -> erlang:error({bad_root_key, Pem})
+    end.
+
+%% @private
+%% Organization repositories use the key lists of their repository, so the
+%% files are fetched without `repo_organization' and without `repo_key'.
+get_key_lists(Config) ->
+    Config1 = Config#{repo_organization => undefined},
+    case get_key_list(Config1, "intermediate") of
+        {ok, Intermediate} ->
+            case get_key_list(Config1, "signing") of
+                {ok, Signing} -> {ok, #{intermediate => Intermediate, signing => Signing}};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @private
+get_key_list(Config, Name) ->
+    case get(Config, build_url(Config, ["keys", Name]), #{}) of
+        {ok, {200, _RespHeaders, Body}} -> {ok, Body};
+        _Other -> {error, key_list_unavailable}
     end.
 
 %% @private

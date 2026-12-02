@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (10707bf), do not edit manually
+%% Vendored from hex_core v0.21.1 (3e275ba), do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -47,6 +47,18 @@
 %%
 %% * `repo_public_key' - Public key used to verify the repository signature
 %%   (defaults to hexpm public key `https://hex.pm/docs/public_keys').
+%%
+%% * `repo_root_keys' - List of PEM-encoded root public keys. When set, registry
+%%   resources are verified with the key lists in `repo_key_lists' and
+%%   `repo_public_key' isn't used (default: `undefined').
+%%
+%% * `repo_key_lists' - The key lists that {@link mix_hex_repo:update_key_lists/1}
+%%   returned, a map with the keys `intermediate' and `signing'. The caller
+%%   stores them between calls (default: `undefined').
+%%
+%% * `repo_min_key_list_version' - The lowest version of the intermediate key
+%%   list that is accepted, from the repository and in `repo_key_lists'
+%%   (default: `0').
 %%
 %% * `repo_url' - URL to the repository (default: `https://repo.hex.pm').
 %%
@@ -124,6 +136,9 @@
     repo_key => binary() | undefined,
     repo_name => binary(),
     repo_public_key => binary(),
+    repo_root_keys => [binary()] | undefined,
+    repo_key_lists => #{intermediate := binary(), signing := binary()} | undefined,
+    repo_min_key_list_version => non_neg_integer(),
     repo_url => binary(),
     repo_organization => binary() | undefined,
     repo_verify => boolean(),
@@ -158,6 +173,9 @@ default_config() ->
         repo_key => undefined,
         repo_name => <<"hexpm">>,
         repo_public_key => ?HEXPM_PUBLIC_KEY,
+        repo_root_keys => undefined,
+        repo_key_lists => undefined,
+        repo_min_key_list_version => 0,
         repo_url => <<"https://repo.hex.pm">>,
         repo_organization => undefined,
         repo_verify => true,
