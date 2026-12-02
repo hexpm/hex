@@ -43,8 +43,8 @@ defmodule Mix.Tasks.Hex.Repo do
       or `--fetch-public-key`. An organization repository (`NAME:ORGANIZATION`) uses the root
       keys of the repository `NAME` (optional).
 
-    * `--root-threshold N` - How many of the repository's root keys have to sign its key
-      lists, from 1 to the number of root keys. Defaults to 1 (optional).
+    * `--root-threshold N` - How many of the repository's root keys have to sign its
+      intermediate key list, from 1 to the number of root keys. Defaults to 1 (optional).
 
     * `--auth-key KEY` - Key used to authenticate HTTP requests to repository (optional).
       Hex.pm organization repositories (`hexpm:ORGANIZATION`) don't use it, authenticate
@@ -172,7 +172,10 @@ defmodule Mix.Tasks.Hex.Repo do
   defp add(name, url, opts) do
     check_auth_key(name, url, opts)
     {root_keys, opts} = read_root_keys(name, opts, [:public_key, :fetch_public_key])
-    {root_threshold, opts} = read_root_threshold(name, opts, root_keys, nil)
+
+    {root_threshold, opts} =
+      read_root_threshold(name, opts, root_keys, nil, [:public_key, :fetch_public_key])
+
     # Default oauth_exchange to true for hexpm/repo.hex.pm, false for others
     default_oauth_exchange = name == "hexpm"
     oauth_exchange = Keyword.get(opts, :oauth_exchange, default_oauth_exchange)
@@ -192,7 +195,6 @@ defmodule Mix.Tasks.Hex.Repo do
         url: url,
         public_key: nil,
         root_keys: nil,
-        root_threshold: nil,
         fetch_public_key: nil,
         auth_key: nil,
         oauth_exchange: oauth_exchange,
@@ -222,7 +224,8 @@ defmodule Mix.Tasks.Hex.Repo do
         true -> repo[:root_keys]
       end
 
-    {root_threshold, opts} = read_root_threshold(name, opts, new_root_keys, repo[:root_threshold])
+    {root_threshold, opts} =
+      read_root_threshold(name, opts, new_root_keys, repo[:root_threshold], [:public_key])
 
     opts =
       cond do
@@ -335,15 +338,20 @@ defmodule Mix.Tasks.Hex.Repo do
         Mix.raise("--root-key can't be combined with --#{option}")
 
       true ->
-        {Enum.uniq(Enum.map(paths, &read_root_key/1)), opts}
+        {unique_root_keys(Enum.map(paths, &read_root_key/1)), opts}
     end
   end
+
+  # Two PEM files can hold the same key and differ in whitespace
+  defp unique_root_keys(root_keys), do: Enum.uniq_by(root_keys, &decode_public_key/1)
 
   # Returns how many root keys have to sign: the given threshold, or the one
   # the repository has. It has to be from 1 to the number of root keys the
   # repository has after the command.
-  defp read_root_threshold(name, opts, root_keys, current) do
+  defp read_root_threshold(name, opts, root_keys, current, exclusive) do
     {given, opts} = Keyword.pop(opts, :root_threshold)
+    count = length(unique_root_keys(root_keys || []))
+    exclusive = given && Enum.find(exclusive, &opts[&1])
 
     cond do
       given != nil and match?([_repo, _organization], String.split(name, ":", parts: 2)) ->
@@ -354,6 +362,10 @@ defmodule Mix.Tasks.Hex.Repo do
             "Set their threshold with `mix hex.repo set #{repo} --root-threshold N` instead"
         )
 
+      exclusive != nil ->
+        option = String.replace(Atom.to_string(exclusive), "_", "-")
+        Mix.raise("--root-threshold can't be combined with --#{option}")
+
       given != nil and root_keys == nil ->
         Mix.raise(
           "--root-threshold needs a repository with root keys. Give them with --root-key PATH"
@@ -363,12 +375,12 @@ defmodule Mix.Tasks.Hex.Repo do
         {nil, opts}
 
       given != nil ->
-        {parse_root_threshold(given, length(root_keys)), opts}
+        {parse_root_threshold(given, count), opts}
 
-      current != nil and current > length(root_keys) ->
+      current != nil and current > count ->
         Mix.raise(
           "The repository requires #{current} root keys to sign and would have " <>
-            "#{length(root_keys)}. Give the new threshold with --root-threshold N"
+            "#{count}. Give the new threshold with --root-threshold N"
         )
 
       true ->
@@ -406,6 +418,7 @@ defmodule Mix.Tasks.Hex.Repo do
 
   # "2 of 3" root keys have to sign, followed by their fingerprints
   defp show_root_keys(%{root_keys: [_ | _] = root_keys} = repo) do
+    root_keys = unique_root_keys(root_keys)
     fingerprints = Enum.map_join(root_keys, ", ", &show_public_key/1)
     "#{Hex.Repo.root_threshold(repo)} of #{length(root_keys)}: #{fingerprints}"
   end

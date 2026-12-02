@@ -536,17 +536,10 @@ defmodule Mix.Tasks.Hex.RepoTest do
       in_tmp(fn ->
         Hex.State.put(:config_home, File.cwd!())
         File.write!("public_key.pem", @public_key)
-        write_root_key("root.pem")
         message = ~r"--root-threshold needs a repository with root keys"
 
         assert_raise Mix.Error, message, fn ->
           Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-threshold 1))
-        end
-
-        assert_raise Mix.Error, message, fn ->
-          Mix.Tasks.Hex.Repo.run(
-            ~w(add reponame url --public-key public_key.pem --root-threshold 1)
-          )
         end
 
         Mix.Tasks.Hex.Repo.run(~w(add reponame url --public-key public_key.pem))
@@ -554,12 +547,85 @@ defmodule Mix.Tasks.Hex.RepoTest do
         assert_raise Mix.Error, message, fn ->
           Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 1))
         end
+      end)
+    end
 
-        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root.pem))
+    test "--root-threshold can't be combined with a public key" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        File.write!("public_key.pem", @public_key)
+        write_root_key("root.pem")
 
-        assert_raise Mix.Error, message, fn ->
+        assert_raise Mix.Error, "--root-threshold can't be combined with --public-key", fn ->
+          Mix.Tasks.Hex.Repo.run(
+            ~w(add reponame url --public-key public_key.pem --root-threshold 1)
+          )
+        end
+
+        assert_raise Mix.Error,
+                     "--root-threshold can't be combined with --fetch-public-key",
+                     fn ->
+                       Mix.Tasks.Hex.Repo.run(
+                         ~w(add reponame url --fetch-public-key abc --root-threshold 1)
+                       )
+                     end
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root.pem))
+
+        assert_raise Mix.Error, "--root-threshold can't be combined with --public-key", fn ->
           Mix.Tasks.Hex.Repo.run(~w(set reponame --public-key public_key.pem --root-threshold 1))
         end
+
+        assert %{root_keys: [_], public_key: nil} = Hex.Repo.get_repo("reponame")
+      end)
+    end
+
+    test "the same root key in two files counts as one" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        root1 = write_root_key("root1.pem")
+        root2 = write_root_key("root2.pem")
+        crlf = String.replace(root1, "\n", "\r\n")
+        File.write!("root1_crlf.pem", crlf)
+        refute crlf == root1
+        Hex.Stdlib.ensure_application!(:ssh)
+        fingerprint1 = List.to_string(:mix_hex_repo.fingerprint(root1))
+        fingerprint2 = List.to_string(:mix_hex_repo.fingerprint(root2))
+
+        message =
+          "--root-threshold has to be an integer from 1 to 1, the number of root keys " <>
+            "of the repository, got: 2"
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(
+            ~w(add reponame url --root-key root1.pem --root-key root1_crlf.pem --root-threshold 2)
+          )
+        end
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root1.pem --root-key root2.pem))
+
+        assert_raise Mix.Error, message, fn ->
+          Mix.Tasks.Hex.Repo.run(
+            ~w(set reponame --root-key root1.pem --root-key root1_crlf.pem --root-threshold 2)
+          )
+        end
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-key root1_crlf.pem --root-key root1.pem))
+        assert Hex.Repo.get_repo("reponame").root_keys == [crlf]
+
+        # Root keys that are already stored twice count as one too
+        Hex.State.update!(:repos, &put_in(&1["reponame"].root_keys, [root1, crlf, root2]))
+
+        assert_raise Mix.Error, ~r"has to be an integer from 1 to 2", fn ->
+          Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 3))
+        end
+
+        Mix.Tasks.Hex.Repo.run(~w(set reponame --root-threshold 2))
+        flush()
+        Mix.Tasks.Hex.Repo.run(["show", "reponame"])
+        assert_received {:mix_shell, :info, [_headers]}
+        assert_received {:mix_shell, :info, [config]}
+        assert config =~ "2 of 2: #{fingerprint1}, #{fingerprint2}"
       end)
     end
 
