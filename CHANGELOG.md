@@ -9,6 +9,8 @@
 * Add `--root-threshold N` to `mix hex.repo add` and `mix hex.repo set`, the number of the repository's root keys that have to sign its intermediate key list
 * Verify the Hex.pm registry with the two Hex.pm root keys and the key lists they sign, instead of the single RSA public key. A mirror has to serve the `keys/intermediate` and `keys/signing` files and pass on the `x-hex-freshness` response header. A hexpm repository that was given a key with `mix hex.repo set hexpm --public-key` or `--root-key` keeps being verified with that key. The cached registry of Hex.pm is fetched again once after the upgrade, so the first run needs a connection
 
+* Verify ML-DSA-65 signatures of registry files, key lists and the freshness header on Erlang/OTP 28.1 or later with OpenSSL 3.5. When a repository's key list has keys of both ECDSA and ML-DSA, an ML-DSA signature is required where ML-DSA is available, and the ECDSA signature is verified otherwise. `--root-key` takes an ML-DSA-65 public key.
+
 ### Bug fixes
 
 * Fix `mix hex.repo show NAME --public-key` and the other field flags raising for a field without a value, such as the public key of a repository that is verified with root keys.

@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
+%% Vendored from hex_core v0.21.1 (eaf0c46), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -27,11 +27,9 @@
     encode_signing_keys/1,
     decode_signing_keys/1,
     build_signing_keys/2,
-    unpack_signing_keys/2,
     encode_intermediate_keys/1,
     decode_intermediate_keys/1,
     build_intermediate_keys/2,
-    unpack_intermediate_keys/3,
     trusted_root_keys/2,
     update_key_lists/3,
     unpack_key_lists/2,
@@ -41,7 +39,6 @@
     sign_protobuf/4,
     sign_keys/3,
     decode_and_verify_signatures/3,
-    decode_and_verify_signed_keys/3,
     public_key_der/1,
     public_key_algorithm/1,
     gunzip/2,
@@ -85,6 +82,13 @@
 
 %% A signing key list can expire at most this many seconds from now
 -define(SIGNING_KEYS_MAX_VALIDITY, 60 * 24 * 60 * 60).
+-define(MAX_SIGNATURES, 16).
+%% The SubjectPublicKeyInfo of an ML-DSA-65 key: the algorithm identifier
+%% id-ml-dsa-65 without parameters and the 1952 bytes of the key
+-define(ML_DSA_65_PUBLIC_KEY(Key),
+    <<16#30, 16#82, 16#07, 16#B2, 16#30, 16#0B, 16#06, 16#09, 16#60, 16#86, 16#48, 16#01, 16#65,
+        16#03, 16#04, 16#03, 16#12, 16#03, 16#82, 16#07, 16#A1, 16#00, Key:1952/binary>>
+).
 
 %%====================================================================
 %% API functions
@@ -264,16 +268,6 @@ build_signing_keys(SigningKeys, IntermediateKeys) ->
     Payload = encode_signing_keys(SigningKeys),
     zlib:gzip(sign_keys(signing_keys, Payload, IntermediateKeys)).
 
-%% @doc
-%% Unpacks signing key list and verifies that it's signed by a usable key
-%% of the given intermediate key list.
--spec unpack_signing_keys(binary(), map()) -> {ok, map()} | {error, term()}.
-unpack_signing_keys(Payload, #{intermediate_keys := IntermediateKeys}) ->
-    case gunzip_and_verify_keys(Payload, signing_keys, usable_keys(IntermediateKeys)) of
-        {ok, SigningKeys} -> {ok, decode_signing_keys(SigningKeys)};
-        Other -> Other
-    end.
-
 %% @private
 encode_signing_keys(SigningKeys) ->
     mix_hex_pb_signed:encode_msg(SigningKeys, 'SigningKeys').
@@ -291,21 +285,6 @@ decode_signing_keys(Payload) ->
 build_intermediate_keys(IntermediateKeys, RootKeys) ->
     Payload = encode_intermediate_keys(IntermediateKeys),
     zlib:gzip(sign_keys(intermediate_keys, Payload, RootKeys)).
-
-%% @doc
-%% Unpacks intermediate key list and verifies that it's signed by one of
-%% the trusted root keys.
-%%
-%% `StoredIntermediateKeys' is the decoded intermediate key list that the
-%% client stored, or `none'. See `trusted_root_keys/2'.
--spec unpack_intermediate_keys(binary(), [key()], map() | none) ->
-    {ok, map()} | {error, term()}.
-unpack_intermediate_keys(Payload, ConfiguredRootKeys, StoredIntermediateKeys) ->
-    RootKeys = trusted_root_keys(ConfiguredRootKeys, StoredIntermediateKeys),
-    case gunzip_and_verify_keys(Payload, intermediate_keys, RootKeys) of
-        {ok, IntermediateKeys} -> {ok, decode_intermediate_keys(IntermediateKeys)};
-        Other -> Other
-    end.
 
 %% @doc
 %% Returns the configured root keys that the stored intermediate key list
@@ -470,8 +449,9 @@ build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
 %% message that the response is for. A signing key list without freshness
 %% keys turns the check off.
 %%
-%% An entry of the header counts when a usable freshness key signed it for
-%% the payload hash. Entries that can't be parsed are skipped.
+%% An entry of the header counts when a usable freshness key of the strongest
+%% algorithm family that this client implements signed it for the payload
+%% hash. Entries that can't be parsed are skipped.
 %%
 %% Options:
 %%
@@ -491,10 +471,10 @@ check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
             ok;
         FreshnessKeys ->
             Now = maps:get(now, Opts, erlang:system_time(second)),
-            Keys = usable_keys(FreshnessKeys),
+            Keys = strongest_keys(usable_keys(FreshnessKeys)),
             Valid = [
                 ExpiresAt
-             || #{expires := ExpiresAt} = Entry <- parse_freshness(Header),
+             || #{expires := ExpiresAt} = Entry <- freshness_entries(Header),
                 valid_freshness_entry(Entry, PayloadHash, Keys)
             ],
             case Valid of
@@ -576,16 +556,6 @@ decode_and_verify_signatures(Signed, Resource, #{signing_keys := SigningKeys}) -
     decode_and_verify('Signed', Signed, prefix(Resource), usable_keys(SigningKeys)).
 
 %% @doc
-%% Verifies that a key list is signed by one of the given keys, with the
-%% prefix of `KeyList'.
-%%
-%% The status of the given keys isn't checked.
--spec decode_and_verify_signed_keys(binary(), key_list(), [key()]) ->
-    {ok, binary()} | {error, bad_signature}.
-decode_and_verify_signed_keys(SignedKeys, KeyList, Keys) ->
-    decode_and_verify('SignedKeys', SignedKeys, prefix(KeyList), Keys).
-
-%% @doc
 %% Returns the DER-encoded SubjectPublicKeyInfo of a signing key.
 -spec public_key_der(signing_key()) -> binary().
 public_key_der(#{public_key := PublicKey}) ->
@@ -600,10 +570,17 @@ public_key_der(#'ECPrivateKey'{parameters = {namedCurve, Curve} = Parameters} = 
 
 %% @doc
 %% Returns the algorithm of a DER-encoded SubjectPublicKeyInfo:
-%% `KEY_ALGORITHM_ECDSA_P256_SHA256' for a P-256 key and
-%% `KEY_ALGORITHM_ECDSA_P384_SHA384' for a P-384 key.
+%% `KEY_ALGORITHM_ECDSA_P256_SHA256' for a P-256 key,
+%% `KEY_ALGORITHM_ECDSA_P384_SHA384' for a P-384 key and
+%% `KEY_ALGORITHM_ML_DSA_65' for an ML-DSA-65 key.
 -spec public_key_algorithm(binary()) ->
-    {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384'} | error.
+    {ok,
+        'KEY_ALGORITHM_ECDSA_P256_SHA256'
+        | 'KEY_ALGORITHM_ECDSA_P384_SHA384'
+        | 'KEY_ALGORITHM_ML_DSA_65'}
+    | error.
+public_key_algorithm(?ML_DSA_65_PUBLIC_KEY(_)) ->
+    {ok, 'KEY_ALGORITHM_ML_DSA_65'};
 public_key_algorithm(PublicKey) ->
     try public_key:pem_entry_decode({'SubjectPublicKeyInfo', PublicKey, not_encrypted}) of
         {#'ECPoint'{}, {namedCurve, ?'secp256r1'}} -> {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256'};
@@ -665,11 +642,12 @@ gunzip_append(Output, Acc) when is_binary(Output) ->
     <<Acc/binary, Output/binary>>.
 
 %% @private
-gunzip_and_verify_keys(Payload, KeyList, Keys) ->
-    MaxSize = maps:get(registry_max_uncompressed_size, mix_hex_core:default_config()),
-    case gunzip(Payload, MaxSize) of
-        {ok, SignedKeys} -> decode_and_verify_signed_keys(SignedKeys, KeyList, Keys);
-        {error, _} = Error -> Error
+%% Anyone who passes a response on can add entries, and each one costs a
+%% verification
+freshness_entries(Header) ->
+    case parse_freshness(Header) of
+        Entries when length(Entries) > ?MAX_SIGNATURES -> [];
+        Entries -> Entries
     end.
 
 %% @private
@@ -734,7 +712,7 @@ valid_freshness_entry(#{expires := ExpiresAt} = Entry, PayloadHash, Keys) when
 ->
     Prefix = prefix(freshness),
     Message = <<Prefix/binary, (freshness_payload(ExpiresAt, PayloadHash))/binary>>,
-    signed_by(Message, [maps:with([key_id, signature], Entry)], Keys);
+    signed_by_any(Message, [maps:with([key_id, signature], Entry)], Keys);
 valid_freshness_entry(_Entry, _PayloadHash, _Keys) ->
     false.
 
@@ -833,7 +811,7 @@ newest_signing_keys(Fetched, Stored, IntermediateList, Now) ->
 
 %% @private
 verify_key_list(KeyList, #{list := #{expires_at := ExpiresAt}} = Decoded, Keys, Threshold, Now) ->
-    signers(KeyList, Decoded, Keys) >= Threshold orelse
+    signed_by_threshold(KeyList, Decoded, Keys, Threshold) orelse
         throw({key_list_error, untrusted_key_list}),
     ExpiresAt =< Now andalso throw({key_list_error, {key_list_expired, ExpiresAt}}),
     ok.
@@ -847,15 +825,24 @@ root_threshold(Opts) ->
     end.
 
 %% @private
-%% How many different keys of `Keys' signed the list
-signers(KeyList, #{payload := Payload, signatures := Signatures}, Keys) ->
+%% `Threshold' different keys of the strongest algorithm family in `Keys'
+%% that this client implements signed the list
+signed_by_threshold(_KeyList, #{signatures := Signatures}, _Keys, _Threshold) when
+    length(Signatures) > ?MAX_SIGNATURES
+->
+    false;
+signed_by_threshold(KeyList, #{payload := Payload, signatures := Signatures}, Keys, Threshold) ->
     Prefix = prefix(KeyList),
-    Message = <<Prefix/binary, Payload/binary>>,
+    signers(<<Prefix/binary, Payload/binary>>, Signatures, strongest_keys(Keys)) >= Threshold.
+
+%% @private
+%% How many different keys of `Keys' signed the message
+signers(Message, Signatures, Keys) ->
     PublicKeys = lists:usort([PublicKey || #{public_key := PublicKey} <- Keys]),
     length([
         PublicKey
      || PublicKey <- PublicKeys,
-        signed_by(
+        signed_by_any(
             Message, Signatures, [Key || #{public_key := Other} = Key <- Keys, Other =:= PublicKey]
         )
     ]).
@@ -963,11 +950,11 @@ signatures(Prefix, Payload, Keys) ->
 signature(Message, Key) ->
     PublicKey = public_key_der(Key),
     KeyId = crypto:hash(sha256, PublicKey),
-    Signature = ecdsa_sign(Message, Key),
+    Signature = key_sign(Message, Key),
     Verified =
         case public_key_algorithm(PublicKey) of
             {ok, Algorithm} when is_binary(Signature) ->
-                ecdsa_verify(Message, Signature, PublicKey, Algorithm);
+                verify_signature(Message, Signature, PublicKey, Algorithm);
             _ ->
                 false
         end,
@@ -977,11 +964,11 @@ signature(Message, Key) ->
     end.
 
 %% @private
-ecdsa_sign(Message, #{sign := Sign}) ->
+key_sign(Message, #{sign := Sign}) ->
     Sign(Message);
-ecdsa_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp256r1'}} = Key) ->
+key_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp256r1'}} = Key) ->
     public_key:sign(Message, sha256, Key);
-ecdsa_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp384r1'}} = Key) ->
+key_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp384r1'}} = Key) ->
     public_key:sign(Message, sha384, Key).
 
 %% @private
@@ -1012,13 +999,62 @@ usable_root_key(#{status := 'KEY_RETIRING'}) -> true;
 usable_root_key(_Key) -> false.
 
 %% @private
+%% A message is signed by `Keys' when a key of the strongest algorithm family
+%% in `Keys' that this client implements signed it. A client that implements
+%% ML-DSA doesn't accept a message that only an ECDSA key signed once the
+%% keys include an ML-DSA key.
+%%
+%% The signatures aren't part of the signed payload, so anyone who passes a
+%% file on can add entries, and each one costs a verification.
+signed_by(_Message, Signatures, _Keys) when length(Signatures) > ?MAX_SIGNATURES ->
+    false;
 signed_by(Message, Signatures, Keys) ->
+    signed_by_any(Message, Signatures, strongest_keys(Keys)).
+
+%% @private
+signed_by_any(Message, Signatures, Keys) ->
     lists:any(
         fun(Key) ->
             lists:any(fun(Signature) -> valid_signature(Message, Signature, Key) end, Signatures)
         end,
         Keys
     ).
+
+%% @private
+%% The keys of the strongest algorithm family that this client implements and
+%% that has a key in `Keys'
+strongest_keys(Keys) ->
+    lists:foldl(
+        fun
+            (Family, []) -> [Key || Key <- Keys, key_family(Key) =:= Family];
+            (_Family, Strongest) -> Strongest
+        end,
+        [],
+        implemented_families()
+    ).
+
+%% @private
+key_family(#{algorithm := 'KEY_ALGORITHM_ECDSA_P256_SHA256'}) -> ecdsa;
+key_family(#{algorithm := 'KEY_ALGORITHM_ECDSA_P384_SHA384'}) -> ecdsa;
+key_family(#{algorithm := 'KEY_ALGORITHM_ML_DSA_65'}) -> ml_dsa;
+key_family(_Key) -> undefined.
+
+%% @private
+%% The strongest family first. ML-DSA needs an OTP whose crypto application
+%% is linked with a library that has it, OTP 28.1 with OpenSSL 3.5.
+implemented_families() ->
+    case ml_dsa_implemented() of
+        true -> [ml_dsa, ecdsa];
+        false -> [ecdsa]
+    end.
+
+%% @private
+ml_dsa_implemented() ->
+    try
+        lists:member(mldsa65, crypto:supports(public_keys))
+    catch
+        error:_ -> false
+    end.
 
 %% @private
 valid_signature(
@@ -1030,12 +1066,25 @@ valid_signature(
     is_binary(Signature),
     is_binary(PublicKey),
     (Algorithm =:= 'KEY_ALGORITHM_ECDSA_P256_SHA256' orelse
-        Algorithm =:= 'KEY_ALGORITHM_ECDSA_P384_SHA384')
+        Algorithm =:= 'KEY_ALGORITHM_ECDSA_P384_SHA384' orelse
+        Algorithm =:= 'KEY_ALGORITHM_ML_DSA_65')
 ->
     KeyId =:= crypto:hash(sha256, PublicKey) andalso
-        ecdsa_verify(Message, Signature, PublicKey, Algorithm);
+        verify_signature(Message, Signature, PublicKey, Algorithm);
 valid_signature(_Message, _Signature, _Key) ->
     false.
+
+%% @private
+verify_signature(Message, Signature, ?ML_DSA_65_PUBLIC_KEY(Key), 'KEY_ALGORITHM_ML_DSA_65') ->
+    try
+        crypto:verify(mldsa65, none, Message, Signature, Key)
+    catch
+        error:_ -> false
+    end;
+verify_signature(_Message, _Signature, _PublicKey, 'KEY_ALGORITHM_ML_DSA_65') ->
+    false;
+verify_signature(Message, Signature, PublicKey, Algorithm) ->
+    ecdsa_verify(Message, Signature, PublicKey, Algorithm).
 
 %% @private
 %% The key has to be on the curve of its algorithm

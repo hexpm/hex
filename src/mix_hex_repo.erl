@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
+%% Vendored from hex_core v0.21.1 (eaf0c46), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -488,7 +488,7 @@ hex_decode(_Other) ->
 key_lists_opts(RootKeys, Config) ->
     #{
         root_keys => root_keys(RootKeys),
-        root_threshold => maps:get(repo_root_threshold, Config, 1),
+        root_threshold => maps:get(repo_root_threshold, Config),
         min_version => maps:get(repo_min_key_list_version, Config, 0)
     }.
 
@@ -497,7 +497,7 @@ root_keys(RootKeys) ->
     [root_key(RootKey) || RootKey <- RootKeys].
 
 %% @private
-%% A root key is a P-256 or a P-384 key
+%% A root key is a P-256, a P-384 or an ML-DSA-65 key
 root_key(Pem) ->
     case public_key:pem_decode(Pem) of
         [{'SubjectPublicKeyInfo', Der, not_encrypted}] ->

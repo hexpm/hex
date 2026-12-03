@@ -417,7 +417,7 @@ defmodule Mix.Tasks.Hex.RepoTest do
       end)
     end
 
-    test "a root key has to be an ECDSA P-256 or P-384 public key" do
+    test "a root key has to be an ECDSA P-256, ECDSA P-384 or ML-DSA-65 public key" do
       in_tmp(fn ->
         Hex.State.put(:config_home, File.cwd!())
         File.write!("public_key.pem", @public_key)
@@ -425,11 +425,11 @@ defmodule Mix.Tasks.Hex.RepoTest do
         write_root_key("p521.pem", :secp521r1)
 
         assert_raise Mix.Error,
-                     "Root key p521.pem isn't an ECDSA P-256 or P-384 public key",
+                     "Root key p521.pem isn't an ECDSA P-256, ECDSA P-384 or ML-DSA-65 public key",
                      fn -> Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key p521.pem)) end
 
         assert_raise Mix.Error,
-                     "Root key public_key.pem isn't an ECDSA P-256 or P-384 public key",
+                     "Root key public_key.pem isn't an ECDSA P-256, ECDSA P-384 or ML-DSA-65 public key",
                      fn ->
                        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key public_key.pem))
                      end
@@ -505,6 +505,28 @@ defmodule Mix.Tasks.Hex.RepoTest do
 
         assert %{root_keys: nil, public_key: @public_key} =
                  Hex.Config.read()[:"$repos"]["reponame"]
+      end)
+    end
+
+    test "an ML-DSA-65 key is a root key and shows the hash of its encoding" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+
+        der =
+          Base.decode16!("308207B2300B0609608648016503040312038207A100") <>
+            :binary.copy(<<1>>, 1952)
+
+        pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, der, :not_encrypted}])
+        File.write!("root.pem", pem)
+        fingerprint = "SHA256:" <> Base.encode64(:crypto.hash(:sha256, der), padding: false)
+
+        Mix.Tasks.Hex.Repo.run(~w(add reponame url --root-key root.pem))
+        assert %{root_keys: [^pem]} = Hex.Repo.get_repo("reponame")
+
+        Mix.Tasks.Hex.Repo.run(["show", "reponame"])
+        assert_received {:mix_shell, :info, [_headers]}
+        assert_received {:mix_shell, :info, [config]}
+        assert config =~ "1 of 1: " <> fingerprint
       end)
     end
 

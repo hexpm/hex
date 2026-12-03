@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
+%% Vendored from hex_core v0.21.1 (eaf0c46), do not edit manually
 
 %% -*- coding: utf-8 -*-
 %% % this file is @generated
@@ -53,7 +53,7 @@
 
 
 %% enumerated types
--type 'KeyAlgorithm'() :: 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384'.
+-type 'KeyAlgorithm'() :: 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384' | 'KEY_ALGORITHM_ML_DSA_65'.
 -type 'KeyStatus'() :: 'KEY_STATUS_UNSPECIFIED' | 'KEY_ACTIVE' | 'KEY_RETIRING' | 'KEY_REVOKED'.
 -export_type(['KeyAlgorithm'/0, 'KeyStatus'/0]).
 
@@ -89,7 +89,7 @@
        }.
 
 -type 'Key'() ::
-      #{algorithm               => 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384' | integer(), % = 1, optional, enum KeyAlgorithm
+      #{algorithm               => 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384' | 'KEY_ALGORITHM_ML_DSA_65' | integer(), % = 1, optional, enum KeyAlgorithm
         public_key              => iodata(),        % = 2, required
         status                  => 'KEY_STATUS_UNSPECIFIED' | 'KEY_ACTIVE' | 'KEY_RETIRING' | 'KEY_REVOKED' | integer(), % = 3, optional, enum KeyStatus
         retires_at              => integer()        % = 4, optional, 64 bits
@@ -289,6 +289,7 @@ e_field_IntermediateKeys_root_keys([], Bin, _TrUserData) -> Bin.
 e_enum_KeyAlgorithm('KEY_ALGORITHM_UNSPECIFIED', Bin, _TrUserData) -> <<Bin/binary, 0>>;
 e_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P256_SHA256', Bin, _TrUserData) -> <<Bin/binary, 1>>;
 e_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384', Bin, _TrUserData) -> <<Bin/binary, 2>>;
+e_enum_KeyAlgorithm('KEY_ALGORITHM_ML_DSA_65', Bin, _TrUserData) -> <<Bin/binary, 3>>;
 e_enum_KeyAlgorithm(V, Bin, _TrUserData) -> e_varint(V, Bin).
 
 e_enum_KeyStatus('KEY_STATUS_UNSPECIFIED', Bin, _TrUserData) -> <<Bin/binary, 0>>;
@@ -856,6 +857,7 @@ skip_64_Key(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData
 d_enum_KeyAlgorithm(0) -> 'KEY_ALGORITHM_UNSPECIFIED';
 d_enum_KeyAlgorithm(1) -> 'KEY_ALGORITHM_ECDSA_P256_SHA256';
 d_enum_KeyAlgorithm(2) -> 'KEY_ALGORITHM_ECDSA_P384_SHA384';
+d_enum_KeyAlgorithm(3) -> 'KEY_ALGORITHM_ML_DSA_65';
 d_enum_KeyAlgorithm(V) -> V.
 
 d_enum_KeyStatus(0) -> 'KEY_STATUS_UNSPECIFIED';
@@ -1192,6 +1194,7 @@ v_msg_Key(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'Key'}, X, Path)
 v_enum_KeyAlgorithm('KEY_ALGORITHM_UNSPECIFIED', _Path, _TrUserData) -> ok;
 v_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P256_SHA256', _Path, _TrUserData) -> ok;
 v_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384', _Path, _TrUserData) -> ok;
+v_enum_KeyAlgorithm('KEY_ALGORITHM_ML_DSA_65', _Path, _TrUserData) -> ok;
 v_enum_KeyAlgorithm(V, _Path, _TrUserData) when -2147483648 =< V, V =< 2147483647, is_integer(V) -> ok;
 v_enum_KeyAlgorithm(X, Path, _TrUserData) -> mk_type_error({invalid_enum, 'KeyAlgorithm'}, X, Path).
 
@@ -1255,7 +1258,7 @@ cons(Elem, Acc, _TrUserData) -> [Elem | Acc].
 
 
 get_msg_defs() ->
-    [{{enum, 'KeyAlgorithm'}, [{'KEY_ALGORITHM_UNSPECIFIED', 0}, {'KEY_ALGORITHM_ECDSA_P256_SHA256', 1}, {'KEY_ALGORITHM_ECDSA_P384_SHA384', 2}]},
+    [{{enum, 'KeyAlgorithm'}, [{'KEY_ALGORITHM_UNSPECIFIED', 0}, {'KEY_ALGORITHM_ECDSA_P256_SHA256', 1}, {'KEY_ALGORITHM_ECDSA_P384_SHA384', 2}, {'KEY_ALGORITHM_ML_DSA_65', 3}]},
      {{enum, 'KeyStatus'}, [{'KEY_STATUS_UNSPECIFIED', 0}, {'KEY_ACTIVE', 1}, {'KEY_RETIRING', 2}, {'KEY_REVOKED', 3}]},
      {{msg, 'Signed'},
       [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []},
@@ -1330,7 +1333,7 @@ find_msg_def('Key') ->
 find_msg_def(_) -> error.
 
 
-find_enum_def('KeyAlgorithm') -> [{'KEY_ALGORITHM_UNSPECIFIED', 0}, {'KEY_ALGORITHM_ECDSA_P256_SHA256', 1}, {'KEY_ALGORITHM_ECDSA_P384_SHA384', 2}];
+find_enum_def('KeyAlgorithm') -> [{'KEY_ALGORITHM_UNSPECIFIED', 0}, {'KEY_ALGORITHM_ECDSA_P256_SHA256', 1}, {'KEY_ALGORITHM_ECDSA_P384_SHA384', 2}, {'KEY_ALGORITHM_ML_DSA_65', 3}];
 find_enum_def('KeyStatus') -> [{'KEY_STATUS_UNSPECIFIED', 0}, {'KEY_ACTIVE', 1}, {'KEY_RETIRING', 2}, {'KEY_REVOKED', 3}];
 find_enum_def(_) -> error.
 
@@ -1345,12 +1348,14 @@ enum_value_by_symbol('KeyStatus', Sym) -> enum_value_by_symbol_KeyStatus(Sym).
 
 enum_symbol_by_value_KeyAlgorithm(0) -> 'KEY_ALGORITHM_UNSPECIFIED';
 enum_symbol_by_value_KeyAlgorithm(1) -> 'KEY_ALGORITHM_ECDSA_P256_SHA256';
-enum_symbol_by_value_KeyAlgorithm(2) -> 'KEY_ALGORITHM_ECDSA_P384_SHA384'.
+enum_symbol_by_value_KeyAlgorithm(2) -> 'KEY_ALGORITHM_ECDSA_P384_SHA384';
+enum_symbol_by_value_KeyAlgorithm(3) -> 'KEY_ALGORITHM_ML_DSA_65'.
 
 
 enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_UNSPECIFIED') -> 0;
 enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P256_SHA256') -> 1;
-enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384') -> 2.
+enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384') -> 2;
+enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_ML_DSA_65') -> 3.
 
 enum_symbol_by_value_KeyStatus(0) -> 'KEY_STATUS_UNSPECIFIED';
 enum_symbol_by_value_KeyStatus(1) -> 'KEY_ACTIVE';

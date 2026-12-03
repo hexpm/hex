@@ -417,7 +417,7 @@ defmodule Mix.Tasks.Hex.Repo do
     if root_key?(key) do
       key
     else
-      Mix.raise("Root key #{path} isn't an ECDSA P-256 or P-384 public key")
+      Mix.raise("Root key #{path} isn't an ECDSA P-256, ECDSA P-384 or ML-DSA-65 public key")
     end
   end
 
@@ -444,11 +444,28 @@ defmodule Mix.Tasks.Hex.Repo do
   defp show_public_key(nil), do: nil
 
   defp show_public_key(public_key) do
-    Hex.Stdlib.ensure_application!(:ssh)
+    case ml_dsa_public_key(public_key) do
+      nil ->
+        Hex.Stdlib.ensure_application!(:ssh)
 
-    public_key
-    |> :mix_hex_repo.fingerprint()
-    |> List.to_string()
+        public_key
+        |> :mix_hex_repo.fingerprint()
+        |> List.to_string()
+
+      der ->
+        "SHA256:" <> Base.encode64(:crypto.hash(:sha256, der), padding: false)
+    end
+  end
+
+  # An ML-DSA key has no SSH encoding to take the fingerprint of, so its
+  # fingerprint is the hash of its DER encoding
+  defp ml_dsa_public_key(public_key) do
+    with [{:SubjectPublicKeyInfo, der, :not_encrypted}] <- :public_key.pem_decode(public_key),
+         {:ok, :KEY_ALGORITHM_ML_DSA_65} <- :mix_hex_registry.public_key_algorithm(der) do
+      der
+    else
+      _other -> nil
+    end
   end
 
   defp fetch_public_key(nil, _, _, _, _), do: nil
