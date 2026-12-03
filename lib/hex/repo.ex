@@ -2,17 +2,28 @@ defmodule Hex.Repo do
   @moduledoc false
 
   @hexpm_url "https://repo.hex.pm"
-  @hexpm_public_key """
-  -----BEGIN PUBLIC KEY-----
-  MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApqREcFDt5vV21JVe2QNB
-  Edvzk6w36aNFhVGWN5toNJRjRJ6m4hIuG4KaXtDWVLjnvct6MYMfqhC79HAGwyF+
-  IqR6Q6a5bbFSsImgBJwz1oadoVKD6ZNetAuCIK84cjMrEFRkELtEIPNHblCzUkkM
-  3rS9+DPlnfG8hBvGi6tvQIuZmXGCxF/73hU0/MyGhbmEjIKRtG6b0sJYKelRLTPW
-  XgK7s5pESgiwf2YC/2MGDXjAJfpfCd0RpLdvd4eRiXtVlE9qO9bND94E7PgQ/xqZ
-  J1i2xWFndWa6nfFnRxZmCStCOZWYYPlaxr+FZceFbpMwzTNs4g3d4tLNUcbKAIH4
-  0wIDAQAB
-  -----END PUBLIC KEY-----
-  """
+
+  # The Hex.pm root keys, https://hex.pm/docs/public_keys. Both of them have
+  # to sign the intermediate key list.
+  @hexpm_root_keys [
+    """
+    -----BEGIN PUBLIC KEY-----
+    MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEnlCjUIrDO5cr8pFCWnWKpCRZisCheOTn
+    t62BsIIsE5TOoP9jcwJ1wmGOEaXN28gbhamkBoItm0APbxkRbcdgTxZdtbFkvOAF
+    /vq9dmxjPja7cz64AVjQn0dXuObgIMLi
+    -----END PUBLIC KEY-----
+    """,
+    """
+    -----BEGIN PUBLIC KEY-----
+    MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE4dKUMP5hteBmf4XrZi8ELqDiLkO38ww5
+    UOPoig+LvpHBXnDgVG7fOMWmgP7FFJaV7dOxCYdEGrVRhZYybVpZCfhUzpfIcJPs
+    cZ1e9DG67fltCDpSzUU1PPx5+5bI9cf3
+    -----END PUBLIC KEY-----
+    """
+  ]
+  @hexpm_root_threshold 2
+  @hexpm_min_key_list_version 1
+  @hexpm_key_fields [:root_keys, :root_threshold, :min_key_list_version]
 
   # Responses from a repository, which can be an untrusted mirror, are limited
   # to the largest file Hex downloads from one, a package or docs tarball,
@@ -67,6 +78,7 @@ defmodule Hex.Repo do
 
     repo
     |> put_root_keys(Map.get(source, :root_keys), Map.get(source, :root_threshold))
+    |> put_min_key_list_version(Map.get(source, :min_key_list_version))
     |> Map.put(:public_key, public_key)
     |> Map.put(:auth_key, auth_key)
     |> Map.put(:oauth_exchange, oauth_exchange)
@@ -83,6 +95,9 @@ defmodule Hex.Repo do
 
   defp put_root_keys(repo, root_keys, threshold),
     do: Map.merge(repo, %{root_keys: root_keys, root_threshold: threshold})
+
+  defp put_min_key_list_version(repo, nil), do: Map.delete(repo, :min_key_list_version)
+  defp put_min_key_list_version(repo, version), do: Map.put(repo, :min_key_list_version, version)
 
   # build_url appends "/repos/<org>" via :repo_organization. A missing URL, or
   # the URL of a repository the organization's is derived from, with or
@@ -118,7 +133,10 @@ defmodule Hex.Repo do
 
     %{
       url: trusted_mirror_url || mirror_url,
-      public_key: @hexpm_public_key,
+      public_key: nil,
+      root_keys: @hexpm_root_keys,
+      root_threshold: @hexpm_root_threshold,
+      min_key_list_version: @hexpm_min_key_list_version,
       auth_key: auth_key,
       oauth_exchange: true,
       trusted: trusted_mirror_url != nil or mirror_url == nil
@@ -128,7 +146,10 @@ defmodule Hex.Repo do
   def default_hexpm_repo() do
     %{
       url: @hexpm_url,
-      public_key: @hexpm_public_key,
+      public_key: nil,
+      root_keys: @hexpm_root_keys,
+      root_threshold: @hexpm_root_threshold,
+      min_key_list_version: @hexpm_min_key_list_version,
       auth_key: nil,
       oauth_exchange: true,
       trusted: true
@@ -164,8 +185,29 @@ defmodule Hex.Repo do
   end
 
   def merge_hexpm(repos, hexpm) do
-    Map.update(repos, "hexpm", hexpm, &Map.merge(hexpm, &1))
+    Map.update(repos, "hexpm", hexpm, &Map.merge(without_replaced_keys(hexpm, &1), &1))
   end
+
+  # A hexpm repository that is configured with a public key or root keys of
+  # its own isn't verified with the Hex.pm root keys, their threshold or
+  # their lowest key list version
+  defp without_replaced_keys(hexpm, repo) do
+    if repo[:public_key] || repo[:root_keys] not in [nil, @hexpm_root_keys] do
+      Map.drop(hexpm, @hexpm_key_fields)
+    else
+      hexpm
+    end
+  end
+
+  @doc """
+  Returns the repository's config without the Hex.pm root keys, their
+  threshold and their lowest key list version, for a repository that is about
+  to get keys of its own.
+  """
+  def without_hexpm_keys(%{root_keys: @hexpm_root_keys} = repo),
+    do: Map.drop(repo, @hexpm_key_fields)
+
+  def without_hexpm_keys(repo), do: repo
 
   # Hex.State.init passes the mirror URLs, since it loads the repos in the
   # Hex.State process. Everywhere else they're read from Hex.State.
@@ -261,7 +303,7 @@ defmodule Hex.Repo do
   def clean_hexpm(repos) do
     hexpm = hexpm_repo()
     repo = Map.get(repos, "hexpm", hexpm)
-    repo = clean_repo(repo, hexpm)
+    repo = clean_repo(repo, without_replaced_keys(hexpm, repo))
 
     if repo == %{} do
       Map.delete(repos, "hexpm")
@@ -473,6 +515,7 @@ defmodule Hex.Repo do
         repo_public_key: Map.get(repo_config, :public_key),
         repo_root_keys: Map.get(repo_config, :root_keys) || :undefined,
         repo_root_threshold: root_threshold(repo_config),
+        repo_min_key_list_version: Map.get(repo_config, :min_key_list_version) || 0,
         repo_verify: !unsafe_registry,
         repo_verify_origin: !no_verify_repo_origin,
         trusted: Map.get(repo_config, :trusted, false),

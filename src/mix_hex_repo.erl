@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (93c8828), do not edit manually
+%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -32,7 +32,8 @@
 %% Examples:
 %%
 %% ```
-%% > mix_hex_repo:get_names(mix_hex_core:default_config()).
+%% > Config = (mix_hex_core:default_config())#{repo_key_lists => KeyLists},
+%% > mix_hex_repo:get_names(Config).
 %% {ok,{200, ...,
 %%      #{packages => [
 %%            #{name => <<"package1">>},
@@ -74,7 +75,8 @@ get_versions(Config) when is_map(Config) ->
 %% Examples:
 %%
 %% ```
-%% > mix_hex_repo:get_package(mix_hex_core:default_config(), <<"package1">>).
+%% > Config = (mix_hex_core:default_config())#{repo_key_lists => KeyLists},
+%% > mix_hex_repo:get_package(Config, <<"package1">>).
 %% {ok, {200, ...,
 %%       #{name => <<"package1">>,
 %%         releases => [
@@ -106,7 +108,9 @@ get_package(Config, Name) when is_binary(Name) and is_map(Config) ->
 %% Examples:
 %%
 %% ```
-%% > Config = (mix_hex_core:default_config())#{repo_organization => <<"myorg">>},
+%% > Config = (mix_hex_core:default_config())#{
+%%       repo_organization => <<"myorg">>, repo_key_lists => KeyLists
+%%   },
 %% > mix_hex_repo:get_policy(Config, <<"strict-prod">>).
 %% {ok, {200, ...,
 %%       #{repository => <<"myorg">>,

@@ -1,6 +1,8 @@
 defmodule Hex.RepoTest do
   use HexTest.IntegrationCase
 
+  @public_key File.read!(Path.expand("../fixtures/test_pub.pem", __DIR__))
+
   test "get_package/3" do
     assert {:ok, {200, _, _}} = Hex.Repo.get_package("hexpm", "postgrex", "", nil, nil)
 
@@ -87,7 +89,6 @@ defmodule Hex.RepoTest do
   test "get public key" do
     bypass = Bypass.open()
     repos = Hex.State.fetch!(:repos)
-    hexpm = Hex.Repo.hexpm_repo()
     repos = put_in(repos["hexpm"].url, "http://localhost:#{bypass.port}")
     Hex.State.put(:repos, repos)
 
@@ -95,7 +96,7 @@ defmodule Hex.RepoTest do
       case path do
         "/public_key" ->
           assert Plug.Conn.get_req_header(conn, "authorization") == ["key"]
-          Plug.Conn.resp(conn, 200, hexpm.public_key)
+          Plug.Conn.resp(conn, 200, @public_key)
 
         "/not_found/public_key" ->
           assert Plug.Conn.get_req_header(conn, "authorization") == []
@@ -111,7 +112,7 @@ defmodule Hex.RepoTest do
     }
 
     assert {:ok, {200, _, public_key}} = Hex.Repo.get_public_key("myrepo", config)
-    assert public_key == hexpm.public_key
+    assert public_key == @public_key
 
     config = %{
       url: "http://localhost:#{bypass.port}/not_found",
@@ -125,7 +126,6 @@ defmodule Hex.RepoTest do
 
   test "does not send OAuth token fallback to untrusted hexpm mirror" do
     bypass = Bypass.open()
-    hexpm = Hex.Repo.default_hexpm_repo()
 
     Hex.OAuth.store_token(%{
       access_token: "device_flow_token",
@@ -137,21 +137,20 @@ defmodule Hex.RepoTest do
 
     Bypass.expect(bypass, fn %Plug.Conn{request_path: "/public_key"} = conn ->
       assert Plug.Conn.get_req_header(conn, "authorization") == []
-      Plug.Conn.resp(conn, 200, hexpm.public_key)
+      Plug.Conn.resp(conn, 200, @public_key)
     end)
 
     repo = Hex.Repo.get_repo("hexpm")
     assert repo.trusted == false
 
     assert {:ok, {200, _, public_key}} = Hex.Repo.get_public_key("hexpm", repo)
-    assert public_key == hexpm.public_key
+    assert public_key == @public_key
   end
 
   test "get public key sends neither the user session nor stores an exchanged token" do
     in_tmp(fn ->
       set_home_cwd()
       bypass = Bypass.open()
-      hexpm = Hex.Repo.default_hexpm_repo()
 
       Hex.OAuth.store_token(%{
         access_token: "session_token",
@@ -171,7 +170,7 @@ defmodule Hex.RepoTest do
 
           "/public_key" ->
             assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer exchanged"]
-            Plug.Conn.resp(conn, 200, hexpm.public_key)
+            Plug.Conn.resp(conn, 200, @public_key)
         end
       end)
 
@@ -193,7 +192,7 @@ defmodule Hex.RepoTest do
 
       Bypass.expect(bypass, fn %Plug.Conn{request_path: "/public_key"} = conn ->
         assert Plug.Conn.get_req_header(conn, "authorization") == []
-        Plug.Conn.resp(conn, 200, hexpm.public_key)
+        Plug.Conn.resp(conn, 200, @public_key)
       end)
 
       assert {:ok, {200, _, _}} = Hex.Repo.get_public_key("hexpm", config)
