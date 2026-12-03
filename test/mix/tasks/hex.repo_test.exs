@@ -258,6 +258,17 @@ defmodule Mix.Tasks.Hex.RepoTest do
     end)
   end
 
+  test "show prints an empty line for a field without a value" do
+    in_tmp(fn ->
+      Hex.State.put(:config_home, File.cwd!())
+
+      Mix.Tasks.Hex.Repo.run(["add", "reponame", "url"])
+      Mix.Tasks.Hex.Repo.run(["show", "reponame", "--public-key"])
+
+      assert_received {:mix_shell, :info, [""]}
+    end)
+  end
+
   test "show prints repo config" do
     in_tmp(fn ->
       Hex.State.put(:config_home, File.cwd!())

@@ -893,21 +893,19 @@ defmodule Hex.Registry.Server do
         :policy -> "policy #{repo}/#{name}"
       end
 
-    "Failed to fetch #{file} from registry: " <> rejected_reason(reason)
+    "Failed to fetch #{file} from registry: " <> rejected_reason(reason) <> mirror_hint(repo)
   end
 
   defp rejected_reason(:untrusted_signature) do
     "untrusted_signature. The registry file isn't " <>
       "signed by a key from the key lists of the repository. This may happen because a " <>
-      "proxy or some entity is interfering with the download. " <>
-      "Set HEX_UNSAFE_REGISTRY=1 to disable this check and allow insecure package downloads."
+      "proxy or some entity is interfering with the download."
   end
 
   defp rejected_reason(:untrusted_freshness) do
     "untrusted_freshness. The response has no freshness header that a freshness key of " <>
       "the repository signed for this registry file. This may happen because a proxy or " <>
-      "some entity is interfering with the download or serves an old registry file. " <>
-      "Set HEX_UNSAFE_REGISTRY=1 to disable this check and allow insecure package downloads."
+      "some entity is interfering with the download or serves an old registry file."
   end
 
   defp rejected_reason({:freshness_expired, expires_at}) do
@@ -992,8 +990,15 @@ defmodule Hex.Registry.Server do
           Hex.Shell.warn(message <> ". Hex continues with the key lists it has stored")
           {:ok, state}
         else
-          {:error, message, state}
+          {:error, message <> key_list_mirror_hint(repo), state}
         end
+    end
+  end
+
+  defp key_list_mirror_hint(repo) do
+    case mirror_hint(repo) do
+      "" -> ""
+      hint -> "." <> hint
     end
   end
 
@@ -1087,6 +1092,29 @@ defmodule Hex.Registry.Server do
         "`mix hex.repo add --root-key`, set the new root keys of the repository with " <>
         "`mix hex.repo set #{repo} --root-key PATH`."
     )
+  end
+
+  # A mirror that doesn't serve the key lists and the freshness header of the
+  # repository fails the checks of every registry file
+  defp mirror_hint(repo) do
+    trusted_mirror = Hex.State.fetch!(:trusted_mirror_url)
+
+    # An organization's repository is fetched through the trusted mirror only
+    mirror? =
+      case repo do
+        "hexpm" -> trusted_mirror || Hex.State.fetch!(:mirror_url)
+        "hexpm:" <> _organization -> trusted_mirror
+        _other -> nil
+      end
+
+    if mirror? do
+      " The repository is fetched through the mirror that is configured for Hex, with " <>
+        "HEX_MIRROR, HEX_TRUSTED_MIRROR or `mix hex.config`. A mirror has to serve the key " <>
+        "lists and the freshness header of the repository. Remove the mirror to fetch from " <>
+        "the repository."
+    else
+      ""
+    end
   end
 
   defp key_list_error_message(:key_list_unavailable, _now),
