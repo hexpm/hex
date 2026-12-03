@@ -11,6 +11,7 @@
 
 ### Bug fixes
 
+* Fix `mix hex.repo show NAME --public-key` and the other field flags raising for a field without a value, such as the public key of a repository that is verified with root keys.
 * Stop sending the API key, repository key, netrc credentials and one-time password when an API, repository or mirror redirects to a different scheme, host or port
 * Send the update check without credentials, so a key that Hex.pm rejects can't make it fail
 * Stop storing the token that `mix hex.repo add --fetch-public-key` exchanges, and stop sending the user session and Workload Identity token when it fetches the public key

@@ -355,6 +355,29 @@ defmodule Hex.Registry.ServerKeyListsTest do
     end)
   end
 
+  test "a key list that a mirror doesn't serve names the mirror", context do
+    url = "http://localhost:#{context.bypass.port}"
+    put_repo("hexpm", %{Hex.Repo.get_repo("acme") | url: url})
+    Hex.State.put(:mirror_url, url)
+    put_package(context, "foo", ["1.0.0"])
+    delete_file(context, "/keys/intermediate")
+
+    open(fn ->
+      assert_raise Mix.Error,
+                   ~r"key_list_unavailable, a key list couldn't be fetched. The repository is fetched through the mirror set with HEX_MIRROR",
+                   fn -> Registry.prefetch([{"hexpm", "foo"}]) end
+    end)
+
+    open(fn ->
+      error =
+        assert_raise Mix.Error, ~r"key_list_unavailable", fn ->
+          Registry.prefetch([{"acme", "foo"}])
+        end
+
+      refute error.message =~ "mirror"
+    end)
+  end
+
   test "a failed update without stored key lists fails", context do
     put_package(context, "foo", ["1.0.0"])
     delete_file(context, "/keys/intermediate")
@@ -917,6 +940,32 @@ defmodule Hex.Registry.ServerKeyListsTest do
         assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
         assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
         assert statuses(context, "/policies/strict") == [200, 304]
+      end)
+    end
+
+    test "a rejected file of a mirrored repository names the mirror", context do
+      url = "http://localhost:#{context.bypass.port}"
+      put_repo("hexpm", %{Hex.Repo.get_repo("acme") | url: url})
+      Hex.State.put(:mirror_url, url)
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"hexpm", "foo"}, {"acme", "foo"}])
+
+        error =
+          assert_raise Mix.Error, ~r"foo from registry: untrusted_freshness", fn ->
+            Registry.versions("hexpm", "foo")
+          end
+
+        assert error.message =~ "Unset the mirror to fetch from the repository."
+        refute error.message =~ "HEX_UNSAFE_REGISTRY"
+
+        error =
+          assert_raise Mix.Error, ~r"acme/foo from registry: untrusted_freshness", fn ->
+            Registry.versions("acme", "foo")
+          end
+
+        refute error.message =~ "mirror"
       end)
     end
 

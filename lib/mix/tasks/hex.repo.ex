@@ -505,7 +505,8 @@ defmodule Mix.Tasks.Hex.Repo do
   defp show(name, [{key, _} | _]) do
     case Map.fetch(Hex.State.fetch!(:repos), name) do
       {:ok, config} ->
-        value = Map.get(config, key, "")
+        value = Map.get(config, key)
+        value = if is_nil(value), do: "", else: value
         value = if is_boolean(value), do: to_string(value), else: value
         Hex.Shell.info(value)
 
