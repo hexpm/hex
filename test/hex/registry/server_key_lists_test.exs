@@ -364,7 +364,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
 
     open(fn ->
       assert_raise Mix.Error,
-                   ~r"key_list_unavailable, a key list couldn't be fetched. The repository is fetched through the mirror set with HEX_MIRROR",
+                   ~r"key_list_unavailable, a key list couldn't be fetched. The repository is fetched through the mirror that is configured for Hex, with HEX_MIRROR",
                    fn -> Registry.prefetch([{"hexpm", "foo"}]) end
     end)
 
@@ -958,7 +958,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
             Registry.versions("hexpm", "foo")
           end
 
-        assert error.message =~ "Unset the mirror to fetch from the repository."
+        assert error.message =~ "Remove the mirror to fetch from the repository."
         refute error.message =~ "HEX_UNSAFE_REGISTRY"
 
         error =

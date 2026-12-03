@@ -1108,9 +1108,10 @@ defmodule Hex.Registry.Server do
       end
 
     if mirror? do
-      " The repository is fetched through the mirror set with HEX_MIRROR or " <>
-        "HEX_TRUSTED_MIRROR. A mirror has to serve the key lists and the freshness header " <>
-        "of the repository. Unset the mirror to fetch from the repository."
+      " The repository is fetched through the mirror that is configured for Hex, with " <>
+        "HEX_MIRROR, HEX_TRUSTED_MIRROR or `mix hex.config`. A mirror has to serve the key " <>
+        "lists and the freshness header of the repository. Remove the mirror to fetch from " <>
+        "the repository."
     else
       ""
     end
