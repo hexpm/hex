@@ -911,7 +911,7 @@ defmodule Hex.Registry.Server do
 
   # A registry file or a 304 for the cached entry, which hex_core verified
   # with the key lists of the request
-  defp verified?({:ok, {code, _headers, _body}}), do: code in 200..299 or code == 304
+  defp verified?({:ok, {code, _headers, _body}}), do: code in [200, 304]
   defp verified?(_result), do: false
 
   defp cached?({:package, repo, package}, %{ets: tid}),
@@ -948,7 +948,7 @@ defmodule Hex.Registry.Server do
   end
 
   defp rejected_reason({:cache_expired, fresh_until, result}) do
-    "#{failure(result)}, and the cached entry isn't used in its place. " <>
+    "cache_expired, #{failure(result)} and the cached entry isn't used in its place. " <>
       "The repository stated that the entry was current until #{format_time(fresh_until)} " <>
       "and the local time is #{format_time(System.system_time(:second))}. " <>
       "Set HEX_OFFLINE=1 to use the cache"

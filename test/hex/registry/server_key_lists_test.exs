@@ -41,6 +41,9 @@ defmodule Hex.Registry.ServerKeyListsTest do
         Process.sleep(milliseconds)
         Plug.Conn.resp(conn, 503, "")
 
+      {:status, status} ->
+        Plug.Conn.resp(conn, status, "")
+
       {etag, body} ->
         status = if Plug.Conn.get_req_header(conn, "if-none-match") == [etag], do: 304, else: 200
         Agent.update(requests, &[{{:status, conn.request_path}, status} | &1])
@@ -1228,6 +1231,25 @@ defmodule Hex.Registry.ServerKeyListsTest do
     defp unavailable(context, path),
       do: Agent.update(context.files, &Map.put(&1, path, {:unavailable_after, 0}))
 
+    test "a 2xx response that isn't a 200 is a failed fetch", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_freshness(context, "/packages/foo", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        expire_cached({:registry_fresh_until, "acme", "foo"})
+        reopen()
+        Agent.update(context.files, &Map.put(&1, "/packages/foo", {:status, 203}))
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+        assert_raise Mix.Error, ~r"cache_expired, the response has status 203", fn ->
+          Registry.versions("acme", "foo")
+        end
+      end)
+    end
+
     test "a failed fetch uses the cached entry until its freshness header expires", context do
       put_package(context, "foo", ["1.0.0"])
       expires_at = System.system_time(:second) + 3600
@@ -1266,7 +1288,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
         assert :ok = Registry.prefetch([{"acme", "foo"}])
 
         assert_raise Mix.Error,
-                     ~r"Failed to fetch record for acme/foo from registry: the response has status 503, and the cached entry isn't used in its place. The repository stated that the entry was current until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and the local time is \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ. Set HEX_OFFLINE=1 to use the cache",
+                     ~r"Failed to fetch record for acme/foo from registry: cache_expired, the response has status 503 and the cached entry isn't used in its place. The repository stated that the entry was current until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and the local time is \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ. Set HEX_OFFLINE=1 to use the cache",
                      fn -> Registry.versions("acme", "foo") end
 
         # The entry stays in the cache for offline mode
@@ -1296,7 +1318,7 @@ defmodule Hex.Registry.ServerKeyListsTest do
         assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
 
         assert_raise Mix.Error,
-                     ~r"Failed to fetch policy acme/strict from registry: the response has status 503, and the cached entry isn't used in its place",
+                     ~r"Failed to fetch policy acme/strict from registry: cache_expired, the response has status 503 and the cached entry isn't used in its place",
                      fn -> Registry.policy("acme", "strict") end
       end)
     end
