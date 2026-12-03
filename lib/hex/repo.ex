@@ -19,6 +19,13 @@ defmodule Hex.Repo do
     UOPoig+LvpHBXnDgVG7fOMWmgP7FFJaV7dOxCYdEGrVRhZYybVpZCfhUzpfIcJPs
     cZ1e9DG67fltCDpSzUU1PPx5+5bI9cf3
     -----END PUBLIC KEY-----
+    """,
+    """
+    -----BEGIN PUBLIC KEY-----
+    MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE+J4+nS1KQoGW2+Y7/ZaHpqbKPAfHZNp2
+    FXg7GTEzrvGgP7eo0NM9MEv5yxD2IsAPw9Rtz+URpS2GZcXMg6ETIr01MfZkTX4j
+    CbRfoN0A1dYcYoroPyj4rIi/PV2+2HxW
+    -----END PUBLIC KEY-----
     """
   ]
   @hexpm_root_threshold 2
