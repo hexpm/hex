@@ -8,6 +8,7 @@
 * Add `--root-key PATH` to `mix hex.repo add` and `mix hex.repo set`. The registry of a repository with root keys is verified with the repository's key lists, which the root keys sign
 * Add `--root-threshold N` to `mix hex.repo add` and `mix hex.repo set`, the number of the repository's root keys that have to sign its intermediate key list
 * Verify the Hex.pm registry with the three Hex.pm root keys, two of which have to sign, and the key lists they sign, instead of the single RSA public key. A mirror has to serve the `keys/intermediate` and `keys/signing` files and pass on the `x-hex-freshness` response header. A hexpm repository that was given a key with `mix hex.repo set hexpm --public-key` or `--root-key` keeps being verified with that key. The cached registry of Hex.pm is fetched again once after the upgrade, so the first run needs a connection
+* Stop using a cached Hex.pm registry entry after a failed fetch when Hex.pm last confirmed the entry as current more than about 24 hours ago. The command fails with an error instead of continuing with "using cache instead". `HEX_OFFLINE=1` uses the cache regardless of its age
 
 ### Bug fixes
 

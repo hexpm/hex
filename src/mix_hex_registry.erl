@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (6f39bc0), do not edit manually
+%% Vendored from hex_core v0.21.1 (4cc572c), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -441,7 +441,11 @@ build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
 %% `Header' is the header value, or `undefined' for a response without the
 %% header. `PayloadHash' is the SHA-256 of the `payload' of the `Signed'
 %% message that the response is for. A signing key list without freshness
-%% keys turns the check off.
+%% keys turns the check off, and the result is `{ok, undefined}'.
+%%
+%% Returns the latest `expires' of the entries that count. A caller that
+%% stores the response uses the stored copy after a failed fetch only until
+%% then.
 %%
 %% An entry of the header counts when a usable freshness key signed it for
 %% the payload hash. Entries that can't be parsed are skipped.
@@ -457,11 +461,12 @@ build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
 %%   * `{freshness_expired, ExpiresAt}' - every entry that counts is expired.
 %%     `ExpiresAt' is the latest expiry among them.
 -spec check_freshness(binary() | undefined, binary(), map(), #{now => integer()}) ->
-    ok | {error, untrusted_freshness | {freshness_expired, integer()}}.
+    {ok, integer() | undefined}
+    | {error, untrusted_freshness | {freshness_expired, integer()}}.
 check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
     case maps:get(freshness_keys, SigningKeys, []) of
         [] ->
-            ok;
+            {ok, undefined};
         FreshnessKeys ->
             Now = maps:get(now, Opts, erlang:system_time(second)),
             Keys = usable_keys(FreshnessKeys),
@@ -476,7 +481,7 @@ check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
                 _ ->
                     case lists:max(Valid) of
                         ExpiresAt when ExpiresAt =< Now -> {error, {freshness_expired, ExpiresAt}};
-                        _ -> ok
+                        ExpiresAt -> {ok, ExpiresAt}
                     end
             end
     end.

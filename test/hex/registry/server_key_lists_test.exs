@@ -1217,5 +1217,104 @@ defmodule Hex.Registry.ServerKeyListsTest do
         assert cached({:policy_hash, "acme", "strict"})
       end)
     end
+
+    defp expire_cached(key) do
+      :sys.replace_state(Registry, fn %{ets: tid} = state ->
+        :ets.insert(tid, {key, System.system_time(:second) - 10})
+        %{state | dirty: true}
+      end)
+    end
+
+    defp unavailable(context, path),
+      do: Agent.update(context.files, &Map.put(&1, path, {:unavailable_after, 0}))
+
+    test "a failed fetch uses the cached entry until its freshness header expires", context do
+      put_package(context, "foo", ["1.0.0"])
+      expires_at = System.system_time(:second) + 3600
+
+      put_freshness(context, "/packages/foo", context.freshness_key, [200],
+        expires_at: expires_at
+      )
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        assert cached({:registry_fresh_until, "acme", "foo"}) == expires_at
+
+        # A 304 with a later header replaces the stored time
+        put_freshness(context, "/packages/foo", context.freshness_key, [304],
+          expires_at: expires_at + 60
+        )
+
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        reopen()
+        assert cached({:registry_fresh_until, "acme", "foo"}) == expires_at + 60
+        unavailable(context, "/packages/foo")
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+
+        assert_received {:mix_shell, :error,
+                         [
+                           "Failed to fetch record for acme/foo from registry (using cache instead)"
+                         ]}
+
+        expire_cached({:registry_fresh_until, "acme", "foo"})
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+
+        assert_raise Mix.Error,
+                     ~r"Failed to fetch record for acme/foo from registry: the response has status 503, and the cached entry isn't used in its place. The repository stated that the entry was current until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and the local time is \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ. Set HEX_OFFLINE=1 to use the cache",
+                     fn -> Registry.versions("acme", "foo") end
+
+        # The entry stays in the cache for offline mode
+        Hex.State.put(:offline, true)
+        reopen()
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+      end)
+    end
+
+    test "a failed fetch of a policy isn't answered from an expired cached policy", context do
+      put_policy(context, "strict", context.keys.signing)
+      put_freshness(context, "/policies/strict", context.freshness_key)
+
+      open(fn ->
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+        assert cached({:policy_fresh_until, "acme", "strict"})
+
+        reopen()
+        unavailable(context, "/policies/strict")
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+        assert {:ok, %{name: "strict"}} = Registry.policy("acme", "strict")
+
+        expire_cached({:policy_fresh_until, "acme", "strict"})
+        reopen()
+        assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+
+        assert_raise Mix.Error,
+                     ~r"Failed to fetch policy acme/strict from registry: the response has status 503, and the cached entry isn't used in its place",
+                     fn -> Registry.policy("acme", "strict") end
+      end)
+    end
+
+    test "a failed fetch uses an entry of a repository without freshness keys", context do
+      put_key_lists(context, 1)
+      put_package(context, "foo", ["1.0.0"])
+
+      open(fn ->
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+        refute cached({:registry_fresh_until, "acme", "foo"})
+
+        reopen()
+        unavailable(context, "/packages/foo")
+        assert :ok = Registry.prefetch([{"acme", "foo"}])
+        assert versions("acme", "foo") == ["1.0.0"]
+      end)
+    end
   end
 end

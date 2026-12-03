@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (6f39bc0), do not edit manually
+%% Vendored from hex_core v0.21.1 (4cc572c), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -21,6 +21,7 @@
 
 -define(FRESHNESS_HEADER, <<"x-hex-freshness">>).
 -define(PAYLOAD_HASH_HEADER, <<"x-hex-payload-hash">>).
+-define(FRESHNESS_EXPIRES_HEADER, <<"x-hex-freshness-expires">>).
 
 %%====================================================================
 %% API functions
@@ -359,8 +360,11 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
         {ok, {200, RespHeaders, Compressed}} ->
             case mix_hex_registry:gunzip(Compressed, registry_max_uncompressed_size(Config)) of
                 {ok, Signed} ->
-                    %% The payload hash is only ever the one computed here
-                    RespHeaders0 = maps:remove(?PAYLOAD_HASH_HEADER, RespHeaders),
+                    %% The payload hash and the freshness expiry are only ever
+                    %% the ones computed here
+                    RespHeaders0 = maps:without(
+                        [?PAYLOAD_HASH_HEADER, ?FRESHNESS_EXPIRES_HEADER], RespHeaders
+                    ),
                     case decode(Signed, Resource, RespHeaders0, Decoder, Config) of
                         {ok, RespHeaders1, Decoded} ->
                             {ok, {200, RespHeaders1, Decoded}};
@@ -370,9 +374,10 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
                 {error, _} = Error ->
                     Error
             end;
-        {ok, {304, RespHeaders, _Body}} = NotModified ->
-            case check_not_modified(RespHeaders, Config) of
-                ok -> NotModified;
+        {ok, {304, RespHeaders, Body}} ->
+            RespHeaders0 = maps:remove(?FRESHNESS_EXPIRES_HEADER, RespHeaders),
+            case check_not_modified(RespHeaders0, Config) of
+                {ok, ExpiresAt} -> {ok, {304, freshness_expires(RespHeaders0, ExpiresAt), Body}};
                 {error, _} = Error -> Error
             end;
         Other ->
@@ -394,9 +399,10 @@ decode(Signed, Resource, RespHeaders, Decoder, Config) ->
             end;
         {true, RootKeys} ->
             case verify_with_key_lists(Signed, Resource, RespHeaders, RootKeys, Config) of
-                {ok, PayloadHash, Payload} ->
+                {ok, PayloadHash, Payload, ExpiresAt} ->
                     Encoded = hex_encode(PayloadHash),
-                    decoded(Decoder(Payload), RespHeaders#{?PAYLOAD_HASH_HEADER => Encoded});
+                    RespHeaders1 = freshness_expires(RespHeaders, ExpiresAt),
+                    decoded(Decoder(Payload), RespHeaders1#{?PAYLOAD_HASH_HEADER => Encoded});
                 Other ->
                     Other
             end;
@@ -419,7 +425,7 @@ verify_with_key_lists(Signed, Resource, RespHeaders, RootKeys, Config) ->
                 {ok, Payload} ->
                     PayloadHash = crypto:hash(sha256, Payload),
                     case check_freshness(RespHeaders, PayloadHash, SigningKeys) of
-                        ok -> {ok, PayloadHash, Payload};
+                        {ok, ExpiresAt} -> {ok, PayloadHash, Payload, ExpiresAt};
                         {error, _} = Error -> Error
                     end;
                 {error, bad_signature} ->
@@ -444,8 +450,16 @@ check_not_modified(RespHeaders, Config) ->
                     {error, untrusted_freshness}
             end;
         _ ->
-            ok
+            {ok, undefined}
     end.
+
+%% @private
+%% The time until which the freshness header of the response is valid goes
+%% to the caller in the headers, for the copy of the resource that it stores.
+freshness_expires(RespHeaders, undefined) ->
+    RespHeaders;
+freshness_expires(RespHeaders, ExpiresAt) ->
+    RespHeaders#{?FRESHNESS_EXPIRES_HEADER => integer_to_binary(ExpiresAt)}.
 
 %% @private
 check_freshness(RespHeaders, PayloadHash, SigningKeys) ->
