@@ -147,8 +147,14 @@ defmodule Hex.Registry.ServerKeyListsTest do
       root_keys: opts[:root_keys] || [key(keys.root)]
     }
 
+    intermediate =
+      case opts[:min_signing_keys_version] do
+        nil -> intermediate
+        min_version -> Map.put(intermediate, :min_signing_keys_version, min_version)
+      end
+
     signing = %{
-      version: version,
+      version: opts[:signing_version] || version,
       expires_at: expires_at,
       signing_keys: opts[:signing_keys] || [key(keys.signing)],
       freshness_keys: opts[:freshness_keys] || []
@@ -391,6 +397,20 @@ defmodule Hex.Registry.ServerKeyListsTest do
                    fn -> Registry.prefetch([{"acme", "foo"}]) end
 
       assert requests(context, "/packages/foo") == []
+    end)
+  end
+
+  test "a signing key list below the version the intermediate key list accepts fails",
+       context do
+    put_key_lists(context, 3, signing_version: 2, min_signing_keys_version: 3)
+    put_package(context, "foo", ["1.0.0"])
+
+    open(fn ->
+      assert_raise Mix.Error,
+                   ~r"key_list_rollback, .* or than the intermediate key list accepts",
+                   fn ->
+                     Registry.prefetch([{"acme", "foo"}])
+                   end
     end)
   end
 

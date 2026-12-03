@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (4cc572c), do not edit manually
+%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
 
 %% -*- coding: utf-8 -*-
 %% % this file is @generated
@@ -85,7 +85,8 @@
       #{version                 => non_neg_integer(), % = 1, required, 64 bits
         expires_at              => integer(),       % = 2, required, 64 bits
         intermediate_keys       => ['Key'()],       % = 3, repeated
-        root_keys               => ['Key'()]        % = 4, repeated
+        root_keys               => ['Key'()],       % = 4, repeated
+        min_signing_keys_version => non_neg_integer() % = 5, optional, 64 bits
        }.
 
 -type 'Key'() ::
@@ -193,13 +194,17 @@ encode_msg_IntermediateKeys(#{version := F1, expires_at := F2} = M, Bin, TrUserD
                  end;
              _ -> B2
          end,
+    B4 = case M of
+             #{root_keys := F4} ->
+                 TrF4 = id(F4, TrUserData),
+                 if TrF4 == [] -> B3;
+                    true -> e_field_IntermediateKeys_root_keys(TrF4, B3, TrUserData)
+                 end;
+             _ -> B3
+         end,
     case M of
-        #{root_keys := F4} ->
-            TrF4 = id(F4, TrUserData),
-            if TrF4 == [] -> B3;
-               true -> e_field_IntermediateKeys_root_keys(TrF4, B3, TrUserData)
-            end;
-        _ -> B3
+        #{min_signing_keys_version := F5} -> begin TrF5 = id(F5, TrUserData), e_varint(TrF5, <<B4/binary, 40>>, TrUserData) end;
+        _ -> B4
     end.
 
 encode_msg_Key(Msg, TrUserData) -> encode_msg_Key(Msg, <<>>, TrUserData).
@@ -689,84 +694,99 @@ skip_32_SigningKeys(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, Tr
 
 skip_64_SigningKeys(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_SigningKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
 
-decode_msg_IntermediateKeys(Bin, TrUserData) -> dfp_read_field_def_IntermediateKeys(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id([], TrUserData), id([], TrUserData), TrUserData).
+decode_msg_IntermediateKeys(Bin, TrUserData) -> dfp_read_field_def_IntermediateKeys(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id([], TrUserData), id([], TrUserData), id('$undef', TrUserData), TrUserData).
 
-dfp_read_field_def_IntermediateKeys(<<8, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_IntermediateKeys_version(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-dfp_read_field_def_IntermediateKeys(<<16, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_IntermediateKeys_expires_at(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-dfp_read_field_def_IntermediateKeys(<<26, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_IntermediateKeys_intermediate_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-dfp_read_field_def_IntermediateKeys(<<34, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_IntermediateKeys_root_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-dfp_read_field_def_IntermediateKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, TrUserData) ->
+dfp_read_field_def_IntermediateKeys(<<8, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_version(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<16, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_expires_at(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<26, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_intermediate_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<34, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_root_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<40, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_min_signing_keys_version(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, F@_5, TrUserData) ->
     S1 = #{version => F@_1, expires_at => F@_2},
     S2 = if R1 == '$undef' -> S1;
             true -> S1#{intermediate_keys => lists_reverse(R1, TrUserData)}
          end,
-    if R2 == '$undef' -> S2;
-       true -> S2#{root_keys => lists_reverse(R2, TrUserData)}
+    S3 = if R2 == '$undef' -> S2;
+            true -> S2#{root_keys => lists_reverse(R2, TrUserData)}
+         end,
+    if F@_5 == '$undef' -> S3;
+       true -> S3#{min_signing_keys_version => F@_5}
     end;
-dfp_read_field_def_IntermediateKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dg_read_field_def_IntermediateKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+dfp_read_field_def_IntermediateKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dg_read_field_def_IntermediateKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
 
-dg_read_field_def_IntermediateKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 32 - 7 -> dg_read_field_def_IntermediateKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-dg_read_field_def_IntermediateKeys(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+dg_read_field_def_IntermediateKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 32 - 7 -> dg_read_field_def_IntermediateKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dg_read_field_def_IntermediateKeys(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
     Key = X bsl N + Acc,
     case Key of
-        8 -> d_field_IntermediateKeys_version(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
-        16 -> d_field_IntermediateKeys_expires_at(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
-        26 -> d_field_IntermediateKeys_intermediate_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
-        34 -> d_field_IntermediateKeys_root_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        8 -> d_field_IntermediateKeys_version(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        16 -> d_field_IntermediateKeys_expires_at(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        26 -> d_field_IntermediateKeys_intermediate_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        34 -> d_field_IntermediateKeys_root_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        40 -> d_field_IntermediateKeys_min_signing_keys_version(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
         _ ->
             case Key band 7 of
-                0 -> skip_varint_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
-                1 -> skip_64_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
-                2 -> skip_length_delimited_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
-                3 -> skip_group_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
-                5 -> skip_32_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData)
+                0 -> skip_varint_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                1 -> skip_64_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                2 -> skip_length_delimited_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                3 -> skip_group_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                5 -> skip_32_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData)
             end
     end;
-dg_read_field_def_IntermediateKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, TrUserData) ->
+dg_read_field_def_IntermediateKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, F@_5, TrUserData) ->
     S1 = #{version => F@_1, expires_at => F@_2},
     S2 = if R1 == '$undef' -> S1;
             true -> S1#{intermediate_keys => lists_reverse(R1, TrUserData)}
          end,
-    if R2 == '$undef' -> S2;
-       true -> S2#{root_keys => lists_reverse(R2, TrUserData)}
+    S3 = if R2 == '$undef' -> S2;
+            true -> S2#{root_keys => lists_reverse(R2, TrUserData)}
+         end,
+    if F@_5 == '$undef' -> S3;
+       true -> S3#{min_signing_keys_version => F@_5}
     end.
 
-d_field_IntermediateKeys_version(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_IntermediateKeys_version(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-d_field_IntermediateKeys_version(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, F@_3, F@_4, TrUserData) ->
+d_field_IntermediateKeys_version(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> d_field_IntermediateKeys_version(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_version(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
     {NewFValue, RestF} = {id((X bsl N + Acc) band 18446744073709551615, TrUserData), Rest},
-    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, NewFValue, F@_2, F@_3, F@_4, TrUserData).
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, NewFValue, F@_2, F@_3, F@_4, F@_5, TrUserData).
 
-d_field_IntermediateKeys_expires_at(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_IntermediateKeys_expires_at(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-d_field_IntermediateKeys_expires_at(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, F@_3, F@_4, TrUserData) ->
+d_field_IntermediateKeys_expires_at(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> d_field_IntermediateKeys_expires_at(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_expires_at(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, F@_3, F@_4, F@_5, TrUserData) ->
     {NewFValue, RestF} = {begin <<Res:64/signed-native>> = <<(X bsl N + Acc):64/unsigned-native>>, id(Res, TrUserData) end, Rest},
-    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, NewFValue, F@_3, F@_4, TrUserData).
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, NewFValue, F@_3, F@_4, F@_5, TrUserData).
 
-d_field_IntermediateKeys_intermediate_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_IntermediateKeys_intermediate_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-d_field_IntermediateKeys_intermediate_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, Prev, F@_4, TrUserData) ->
+d_field_IntermediateKeys_intermediate_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 ->
+    d_field_IntermediateKeys_intermediate_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_intermediate_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, Prev, F@_4, F@_5, TrUserData) ->
     {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Key(Bs, TrUserData), TrUserData), Rest2} end,
-    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, cons(NewFValue, Prev, TrUserData), F@_4, TrUserData).
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, cons(NewFValue, Prev, TrUserData), F@_4, F@_5, TrUserData).
 
-d_field_IntermediateKeys_root_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_IntermediateKeys_root_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-d_field_IntermediateKeys_root_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, Prev, TrUserData) ->
+d_field_IntermediateKeys_root_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> d_field_IntermediateKeys_root_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_root_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, Prev, F@_5, TrUserData) ->
     {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Key(Bs, TrUserData), TrUserData), Rest2} end,
-    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, F@_3, cons(NewFValue, Prev, TrUserData), TrUserData).
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, F@_3, cons(NewFValue, Prev, TrUserData), F@_5, TrUserData).
 
-skip_varint_IntermediateKeys(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> skip_varint_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-skip_varint_IntermediateKeys(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+d_field_IntermediateKeys_min_signing_keys_version(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 ->
+    d_field_IntermediateKeys_min_signing_keys_version(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_min_signing_keys_version(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, _, TrUserData) ->
+    {NewFValue, RestF} = {id((X bsl N + Acc) band 18446744073709551615, TrUserData), Rest},
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, F@_3, F@_4, NewFValue, TrUserData).
 
-skip_length_delimited_IntermediateKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> skip_length_delimited_IntermediateKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
-skip_length_delimited_IntermediateKeys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+skip_varint_IntermediateKeys(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> skip_varint_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+skip_varint_IntermediateKeys(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+skip_length_delimited_IntermediateKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> skip_length_delimited_IntermediateKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+skip_length_delimited_IntermediateKeys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
     Length = X bsl N + Acc,
     <<_:Length/binary, Rest2/binary>> = Rest,
-    dfp_read_field_def_IntermediateKeys(Rest2, 0, 0, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+    dfp_read_field_def_IntermediateKeys(Rest2, 0, 0, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
 
-skip_group_IntermediateKeys(Bin, _, Z2, FNum, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+skip_group_IntermediateKeys(Bin, _, Z2, FNum, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
     {_, Rest} = read_group(Bin, FNum),
-    dfp_read_field_def_IntermediateKeys(Rest, 0, Z2, FNum, F@_1, F@_2, F@_3, F@_4, TrUserData).
+    dfp_read_field_def_IntermediateKeys(Rest, 0, Z2, FNum, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
 
-skip_32_IntermediateKeys(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+skip_32_IntermediateKeys(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
 
-skip_64_IntermediateKeys(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+skip_64_IntermediateKeys(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
 
 decode_msg_Key(Bin, TrUserData) -> dfp_read_field_def_Key(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id('$undef', TrUserData), id('$undef', TrUserData), TrUserData).
 
@@ -988,11 +1008,16 @@ merge_msg_IntermediateKeys(#{} = PMsg, #{version := NFversion, expires_at := NFe
              {#{intermediate_keys := PFintermediate_keys}, _} -> S1#{intermediate_keys => PFintermediate_keys};
              {_, _} -> S1
          end,
+    S3 = case {PMsg, NMsg} of
+             {#{root_keys := PFroot_keys}, #{root_keys := NFroot_keys}} -> S2#{root_keys => 'erlang_++'(PFroot_keys, NFroot_keys, TrUserData)};
+             {_, #{root_keys := NFroot_keys}} -> S2#{root_keys => NFroot_keys};
+             {#{root_keys := PFroot_keys}, _} -> S2#{root_keys => PFroot_keys};
+             {_, _} -> S2
+         end,
     case {PMsg, NMsg} of
-        {#{root_keys := PFroot_keys}, #{root_keys := NFroot_keys}} -> S2#{root_keys => 'erlang_++'(PFroot_keys, NFroot_keys, TrUserData)};
-        {_, #{root_keys := NFroot_keys}} -> S2#{root_keys => NFroot_keys};
-        {#{root_keys := PFroot_keys}, _} -> S2#{root_keys => PFroot_keys};
-        {_, _} -> S2
+        {_, #{min_signing_keys_version := NFmin_signing_keys_version}} -> S3#{min_signing_keys_version => NFmin_signing_keys_version};
+        {#{min_signing_keys_version := PFmin_signing_keys_version}, _} -> S3#{min_signing_keys_version => PFmin_signing_keys_version};
+        _ -> S3
     end.
 
 -compile({nowarn_unused_function,merge_msg_Key/3}).
@@ -1148,10 +1173,15 @@ v_msg_IntermediateKeys(#{version := F1, expires_at := F2} = M, Path, TrUserData)
             end;
         _ -> ok
     end,
+    case M of
+        #{min_signing_keys_version := F5} -> v_type_uint64(F5, [min_signing_keys_version | Path], TrUserData);
+        _ -> ok
+    end,
     lists:foreach(fun (version) -> ok;
                       (expires_at) -> ok;
                       (intermediate_keys) -> ok;
                       (root_keys) -> ok;
+                      (min_signing_keys_version) -> ok;
                       (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
                   end,
                   maps:keys(M)),
@@ -1272,7 +1302,8 @@ get_msg_defs() ->
       [#{name => version, fnum => 1, rnum => 2, type => uint64, occurrence => required, opts => []},
        #{name => expires_at, fnum => 2, rnum => 3, type => int64, occurrence => required, opts => []},
        #{name => intermediate_keys, fnum => 3, rnum => 4, type => {msg, 'Key'}, occurrence => repeated, opts => []},
-       #{name => root_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []}]},
+       #{name => root_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+       #{name => min_signing_keys_version, fnum => 5, rnum => 6, type => uint64, occurrence => optional, opts => []}]},
      {{msg, 'Key'},
       [#{name => algorithm, fnum => 1, rnum => 2, type => {enum, 'KeyAlgorithm'}, occurrence => optional, opts => []},
        #{name => public_key, fnum => 2, rnum => 3, type => bytes, occurrence => required, opts => []},
@@ -1321,7 +1352,8 @@ find_msg_def('IntermediateKeys') ->
     [#{name => version, fnum => 1, rnum => 2, type => uint64, occurrence => required, opts => []},
      #{name => expires_at, fnum => 2, rnum => 3, type => int64, occurrence => required, opts => []},
      #{name => intermediate_keys, fnum => 3, rnum => 4, type => {msg, 'Key'}, occurrence => repeated, opts => []},
-     #{name => root_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []}];
+     #{name => root_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+     #{name => min_signing_keys_version, fnum => 5, rnum => 6, type => uint64, occurrence => optional, opts => []}];
 find_msg_def('Key') ->
     [#{name => algorithm, fnum => 1, rnum => 2, type => {enum, 'KeyAlgorithm'}, occurrence => optional, opts => []},
      #{name => public_key, fnum => 2, rnum => 3, type => bytes, occurrence => required, opts => []},

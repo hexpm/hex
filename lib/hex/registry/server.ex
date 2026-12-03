@@ -1170,7 +1170,9 @@ defmodule Hex.Registry.Server do
     do: "untrusted_key_list, a key list isn't signed by a key that the root keys trust"
 
   defp key_list_error_message(:key_list_rollback, _now),
-    do: "key_list_rollback, a key list has a lower version than the stored one"
+    do:
+      "key_list_rollback, a key list has a lower version than the stored one, than the " <>
+        "lowest version set for the repository or than the intermediate key list accepts"
 
   defp key_list_error_message(:key_list_conflict, _now),
     do: "key_list_conflict, a key list has the version of the stored one and other contents"
