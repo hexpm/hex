@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (eaf0c46), do not edit manually
+%% Vendored from hex_core v0.21.1 (1f9a794), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -400,7 +400,7 @@ unpack_key_lists(#{intermediate := _, signing := _} = KeyLists, #{root_keys := R
         verify_key_list(
             intermediate_keys,
             Intermediate,
-            trusted_root_keys(RootKeys, IntermediateList),
+            trusted_root_keys(strongest_keys(RootKeys), IntermediateList),
             root_threshold(Opts),
             Now
         ),
@@ -775,7 +775,11 @@ newest_intermediate_keys(Fetched, Stored, RootKeys, Threshold, MinVersion, Now) 
             Version =:= StoredVersion andalso Payload =/= StoredPayload andalso
                 throw({key_list_error, key_list_conflict})
     end,
-    Trusted = trusted_root_keys(trusted_root_keys(RootKeys, StoredList), List),
+    %% The family is the one of the configured root keys. A list that revokes
+    %% the root keys of the strongest family doesn't make the client verify
+    %% with the keys of another one.
+    Strongest = strongest_keys(RootKeys),
+    Trusted = trusted_root_keys(trusted_root_keys(Strongest, StoredList), List),
     verify_key_list(intermediate_keys, Intermediate, Trusted, Threshold, Now),
     List.
 

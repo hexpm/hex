@@ -412,11 +412,11 @@ defmodule Mix.Tasks.Hex.Repo do
       |> Path.expand()
       |> File.read!()
 
-    decode_public_key(key)
-
     if root_key?(key) do
       key
     else
+      decode_public_key(key)
+
       Mix.raise("Root key #{path} isn't an ECDSA P-256, ECDSA P-384 or ML-DSA-65 public key")
     end
   end
