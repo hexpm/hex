@@ -11,13 +11,13 @@
 
 ### Bug fixes
 
-* Fix `mix hex.repo show NAME --public-key` and the other field flags raising for a field without a value, such as the public key of a repository that is verified with root keys.
 * Stop sending the API key, repository key, netrc credentials and one-time password when an API, repository or mirror redirects to a different scheme, host or port
 * Send the update check without credentials, so a key that Hex.pm rejects can't make it fail
 * Stop storing the token that `mix hex.repo add --fetch-public-key` exchanges, and stop sending the user session and Workload Identity token when it fetches the public key
 * Fix fetching packages failing with "Failed to exchange API key for OAuth token" when you are authenticated with `mix hex.user auth` and the config still holds a key for the hexpm repository from Hex 2.2 or earlier
 * Refuse `--auth-key` for the hexpm repository at `https://repo.hex.pm` in `mix hex.repo add` and `mix hex.repo set` while you are authenticated with `mix hex.user auth`
 * Remove the key of the hexpm repository on `mix hex.user deauth`
+* Fix `mix hex.repo show NAME --public-key` raising for a repository without a public key
 
 ## v2.7.0 (2026-11-06)
 
