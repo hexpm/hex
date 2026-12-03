@@ -946,11 +946,12 @@ defmodule Hex.Registry.ServerKeyListsTest do
     test "a rejected file of a mirrored repository names the mirror", context do
       url = "http://localhost:#{context.bypass.port}"
       put_repo("hexpm", %{Hex.Repo.get_repo("acme") | url: url})
+      put_repo("hexpm:org", %{Hex.Repo.get_repo("acme") | url: url})
       Hex.State.put(:mirror_url, url)
       put_package(context, "foo", ["1.0.0"])
 
       open(fn ->
-        assert :ok = Registry.prefetch([{"hexpm", "foo"}, {"acme", "foo"}])
+        assert :ok = Registry.prefetch([{"hexpm", "foo"}, {"acme", "foo"}, {"hexpm:org", "foo"}])
 
         error =
           assert_raise Mix.Error, ~r"foo from registry: untrusted_freshness", fn ->
@@ -963,6 +964,13 @@ defmodule Hex.Registry.ServerKeyListsTest do
         error =
           assert_raise Mix.Error, ~r"acme/foo from registry: untrusted_freshness", fn ->
             Registry.versions("acme", "foo")
+          end
+
+        refute error.message =~ "mirror"
+
+        error =
+          assert_raise Mix.Error, ~r"foo from registry: untrusted_freshness", fn ->
+            Registry.versions("hexpm:org", "foo")
           end
 
         refute error.message =~ "mirror"

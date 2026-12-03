@@ -1097,9 +1097,17 @@ defmodule Hex.Registry.Server do
   # A mirror that doesn't serve the key lists and the freshness header of the
   # repository fails the checks of every registry file
   defp mirror_hint(repo) do
-    mirror? = Hex.State.fetch!(:trusted_mirror_url) || Hex.State.fetch!(:mirror_url)
+    trusted_mirror = Hex.State.fetch!(:trusted_mirror_url)
 
-    if mirror? && hd(String.split(repo, ":", parts: 2)) == "hexpm" do
+    # An organization's repository is fetched through the trusted mirror only
+    mirror? =
+      case repo do
+        "hexpm" -> trusted_mirror || Hex.State.fetch!(:mirror_url)
+        "hexpm:" <> _organization -> trusted_mirror
+        _other -> nil
+      end
+
+    if mirror? do
       " The repository is fetched through the mirror set with HEX_MIRROR or " <>
         "HEX_TRUSTED_MIRROR. A mirror has to serve the key lists and the freshness header " <>
         "of the repository. Unset the mirror to fetch from the repository."
