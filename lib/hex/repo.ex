@@ -3,24 +3,8 @@ defmodule Hex.Repo do
 
   @hexpm_url "https://repo.hex.pm"
 
-  # The Hex.pm root keys, https://hex.pm/docs/public_keys. Both of them have
-  # to sign the intermediate key list.
-  @hexpm_root_keys [
-    """
-    -----BEGIN PUBLIC KEY-----
-    MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEnlCjUIrDO5cr8pFCWnWKpCRZisCheOTn
-    t62BsIIsE5TOoP9jcwJ1wmGOEaXN28gbhamkBoItm0APbxkRbcdgTxZdtbFkvOAF
-    /vq9dmxjPja7cz64AVjQn0dXuObgIMLi
-    -----END PUBLIC KEY-----
-    """,
-    """
-    -----BEGIN PUBLIC KEY-----
-    MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE4dKUMP5hteBmf4XrZi8ELqDiLkO38ww5
-    UOPoig+LvpHBXnDgVG7fOMWmgP7FFJaV7dOxCYdEGrVRhZYybVpZCfhUzpfIcJPs
-    cZ1e9DG67fltCDpSzUU1PPx5+5bI9cf3
-    -----END PUBLIC KEY-----
-    """
-  ]
+  # The Hex.pm root keys, https://hex.pm/docs/public_keys
+  @hexpm_root_keys :mix_hex_core.default_config().repo_root_keys
   @hexpm_root_threshold 2
   @hexpm_min_key_list_version 1
   @hexpm_key_fields [:root_keys, :root_threshold, :min_key_list_version]

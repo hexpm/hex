@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
+%% Vendored from hex_core v0.21.1 (6f39bc0), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -27,11 +27,9 @@
     encode_signing_keys/1,
     decode_signing_keys/1,
     build_signing_keys/2,
-    unpack_signing_keys/2,
     encode_intermediate_keys/1,
     decode_intermediate_keys/1,
     build_intermediate_keys/2,
-    unpack_intermediate_keys/3,
     trusted_root_keys/2,
     update_key_lists/3,
     unpack_key_lists/2,
@@ -41,7 +39,6 @@
     sign_protobuf/4,
     sign_keys/3,
     decode_and_verify_signatures/3,
-    decode_and_verify_signed_keys/3,
     public_key_der/1,
     public_key_algorithm/1,
     gunzip/2,
@@ -85,6 +82,7 @@
 
 %% A signing key list can expire at most this many seconds from now
 -define(SIGNING_KEYS_MAX_VALIDITY, 60 * 24 * 60 * 60).
+-define(MAX_SIGNATURES, 16).
 
 %%====================================================================
 %% API functions
@@ -264,16 +262,6 @@ build_signing_keys(SigningKeys, IntermediateKeys) ->
     Payload = encode_signing_keys(SigningKeys),
     zlib:gzip(sign_keys(signing_keys, Payload, IntermediateKeys)).
 
-%% @doc
-%% Unpacks signing key list and verifies that it's signed by a usable key
-%% of the given intermediate key list.
--spec unpack_signing_keys(binary(), map()) -> {ok, map()} | {error, term()}.
-unpack_signing_keys(Payload, #{intermediate_keys := IntermediateKeys}) ->
-    case gunzip_and_verify_keys(Payload, signing_keys, usable_keys(IntermediateKeys)) of
-        {ok, SigningKeys} -> {ok, decode_signing_keys(SigningKeys)};
-        Other -> Other
-    end.
-
 %% @private
 encode_signing_keys(SigningKeys) ->
     mix_hex_pb_signed:encode_msg(SigningKeys, 'SigningKeys').
@@ -291,21 +279,6 @@ decode_signing_keys(Payload) ->
 build_intermediate_keys(IntermediateKeys, RootKeys) ->
     Payload = encode_intermediate_keys(IntermediateKeys),
     zlib:gzip(sign_keys(intermediate_keys, Payload, RootKeys)).
-
-%% @doc
-%% Unpacks intermediate key list and verifies that it's signed by one of
-%% the trusted root keys.
-%%
-%% `StoredIntermediateKeys' is the decoded intermediate key list that the
-%% client stored, or `none'. See `trusted_root_keys/2'.
--spec unpack_intermediate_keys(binary(), [key()], map() | none) ->
-    {ok, map()} | {error, term()}.
-unpack_intermediate_keys(Payload, ConfiguredRootKeys, StoredIntermediateKeys) ->
-    RootKeys = trusted_root_keys(ConfiguredRootKeys, StoredIntermediateKeys),
-    case gunzip_and_verify_keys(Payload, intermediate_keys, RootKeys) of
-        {ok, IntermediateKeys} -> {ok, decode_intermediate_keys(IntermediateKeys)};
-        Other -> Other
-    end.
 
 %% @doc
 %% Returns the configured root keys that the stored intermediate key list
@@ -494,7 +467,7 @@ check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
             Keys = usable_keys(FreshnessKeys),
             Valid = [
                 ExpiresAt
-             || #{expires := ExpiresAt} = Entry <- parse_freshness(Header),
+             || #{expires := ExpiresAt} = Entry <- freshness_entries(Header),
                 valid_freshness_entry(Entry, PayloadHash, Keys)
             ],
             case Valid of
@@ -576,16 +549,6 @@ decode_and_verify_signatures(Signed, Resource, #{signing_keys := SigningKeys}) -
     decode_and_verify('Signed', Signed, prefix(Resource), usable_keys(SigningKeys)).
 
 %% @doc
-%% Verifies that a key list is signed by one of the given keys, with the
-%% prefix of `KeyList'.
-%%
-%% The status of the given keys isn't checked.
--spec decode_and_verify_signed_keys(binary(), key_list(), [key()]) ->
-    {ok, binary()} | {error, bad_signature}.
-decode_and_verify_signed_keys(SignedKeys, KeyList, Keys) ->
-    decode_and_verify('SignedKeys', SignedKeys, prefix(KeyList), Keys).
-
-%% @doc
 %% Returns the DER-encoded SubjectPublicKeyInfo of a signing key.
 -spec public_key_der(signing_key()) -> binary().
 public_key_der(#{public_key := PublicKey}) ->
@@ -665,12 +628,15 @@ gunzip_append(Output, Acc) when is_binary(Output) ->
     <<Acc/binary, Output/binary>>.
 
 %% @private
-gunzip_and_verify_keys(Payload, KeyList, Keys) ->
-    MaxSize = maps:get(registry_max_uncompressed_size, mix_hex_core:default_config()),
-    case gunzip(Payload, MaxSize) of
-        {ok, SignedKeys} -> decode_and_verify_signed_keys(SignedKeys, KeyList, Keys);
-        {error, _} = Error -> Error
-    end.
+%% Anyone who passes a response on can add entries, and each one costs a
+%% verification
+freshness_entries(Header) when is_binary(Header) ->
+    case length(binary:split(Header, <<",">>, [global])) > ?MAX_SIGNATURES of
+        true -> [];
+        false -> parse_freshness(Header)
+    end;
+freshness_entries(Header) ->
+    parse_freshness(Header).
 
 %% @private
 parse_freshness(Header) when is_binary(Header) ->
@@ -1012,6 +978,10 @@ usable_root_key(#{status := 'KEY_RETIRING'}) -> true;
 usable_root_key(_Key) -> false.
 
 %% @private
+%% The signatures aren't part of the signed payload, so anyone who passes a
+%% file on can add entries, and each one costs a verification
+signed_by(_Message, Signatures, _Keys) when length(Signatures) > ?MAX_SIGNATURES ->
+    false;
 signed_by(Message, Signatures, Keys) ->
     lists:any(
         fun(Key) ->

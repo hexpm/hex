@@ -3,13 +3,13 @@ defmodule Hex.RepoRootKeysTest do
 
   test "the hexpm repository is verified with the Hex.pm root keys" do
     assert %{
-             root_keys: [root1, root2] = root_keys,
+             root_keys: [_, _, _] = root_keys,
              root_threshold: 2,
              min_key_list_version: 1,
              public_key: nil
            } = Hex.Repo.default_hexpm_repo()
 
-    assert root1 != root2
+    assert Enum.uniq(root_keys) == root_keys
 
     for root_key <- root_keys do
       [{:SubjectPublicKeyInfo, der, :not_encrypted}] = :public_key.pem_decode(root_key)

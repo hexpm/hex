@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
+%% Vendored from hex_core v0.21.1 (6f39bc0), do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -68,8 +68,8 @@
 %%   header of a `304' response is checked against it (default: `undefined').
 %%
 %% * `repo_root_threshold' - How many different root keys of `repo_root_keys'
-%%   have to sign the intermediate key list. `1' for a repository whose config
-%%   doesn't set it (defaults to `2', the threshold of the hexpm root keys).
+%%   have to sign the intermediate key list. Required when `repo_root_keys' is
+%%   set (defaults to `2', the threshold of the hexpm root keys).
 %%
 %% * `repo_min_key_list_version' - The lowest version of the intermediate key
 %%   list that is accepted, from the repository and in `repo_key_lists'.
@@ -140,6 +140,13 @@
         "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE4dKUMP5hteBmf4XrZi8ELqDiLkO38ww5\n"
         "UOPoig+LvpHBXnDgVG7fOMWmgP7FFJaV7dOxCYdEGrVRhZYybVpZCfhUzpfIcJPs\n"
         "cZ1e9DG67fltCDpSzUU1PPx5+5bI9cf3\n"
+        "-----END PUBLIC KEY-----\n"
+    >>,
+    <<
+        "-----BEGIN PUBLIC KEY-----\n"
+        "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE+J4+nS1KQoGW2+Y7/ZaHpqbKPAfHZNp2\n"
+        "FXg7GTEzrvGgP7eo0NM9MEv5yxD2IsAPw9Rtz+URpS2GZcXMg6ETIr01MfZkTX4j\n"
+        "CbRfoN0A1dYcYoroPyj4rIi/PV2+2HxW\n"
         "-----END PUBLIC KEY-----\n"
     >>
 ]).
