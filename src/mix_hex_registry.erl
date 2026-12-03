@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (1f9a794), do not edit manually
+%% Vendored from hex_core v0.21.1 (3c9ff80), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -644,11 +644,13 @@ gunzip_append(Output, Acc) when is_binary(Output) ->
 %% @private
 %% Anyone who passes a response on can add entries, and each one costs a
 %% verification
+freshness_entries(Header) when is_binary(Header) ->
+    case length(binary:split(Header, <<",">>, [global])) > ?MAX_SIGNATURES of
+        true -> [];
+        false -> parse_freshness(Header)
+    end;
 freshness_entries(Header) ->
-    case parse_freshness(Header) of
-        Entries when length(Entries) > ?MAX_SIGNATURES -> [];
-        Entries -> Entries
-    end.
+    parse_freshness(Header).
 
 %% @private
 parse_freshness(Header) when is_binary(Header) ->
@@ -908,7 +910,8 @@ usable_public_keys(Intermediate, Signing) ->
 
 %% @private
 root_keys_retiring(RootKeys, Intermediate) ->
-    Configured = [PublicKey || #{public_key := PublicKey} <- RootKeys],
+    %% The root keys that this client verifies with
+    Configured = [PublicKey || #{public_key := PublicKey} <- strongest_keys(RootKeys)],
     Listed = [
         Key
      || #{public_key := PublicKey} = Key <- maps:get(root_keys, Intermediate, []),

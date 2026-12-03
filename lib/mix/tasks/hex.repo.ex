@@ -348,7 +348,14 @@ defmodule Mix.Tasks.Hex.Repo do
   end
 
   # Two PEM files can hold the same key and differ in whitespace
-  defp unique_root_keys(root_keys), do: Enum.uniq_by(root_keys, &decode_public_key/1)
+  defp unique_root_keys(root_keys), do: Enum.uniq_by(root_keys, &root_key_der/1)
+
+  defp root_key_der(key) do
+    case :public_key.pem_decode(key) do
+      [{:SubjectPublicKeyInfo, der, :not_encrypted}] -> der
+      _other -> key
+    end
+  end
 
   # Returns how many root keys have to sign: the given threshold, or the one
   # the repository has. It has to be from 1 to the number of root keys the
