@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (b2150aa), do not edit manually
+%% Vendored from hex_core v0.21.1 (0d16ab3), do not edit manually
 
 %% @doc
 %% Hex HTTP API - Users.
