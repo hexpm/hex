@@ -467,6 +467,27 @@ defmodule Hex.Registry.ServerKeyListsTest do
     end)
   end
 
+  test "a higher lowest key list version drops the cached entries of the repository", context do
+    put_package(context, "foo", ["1.0.0"])
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == ["1.0.0"]
+
+      Hex.State.update!(:repos, &put_in(&1["acme"][:min_key_list_version], 2))
+      Bypass.down(context.bypass)
+      reopen()
+
+      Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == :error
+
+      keys = cached_keys()
+      refute {:versions, "acme", "foo"} in keys
+      refute {:registry_etag, "acme", "foo"} in keys
+      Bypass.up(context.bypass)
+    end)
+  end
+
   test "entries cached without root keys are dropped when the repository gets them", context do
     put_package(context, "foo", ["1.0.0"], generate_key())
     Hex.State.put(:unsafe_registry, true)

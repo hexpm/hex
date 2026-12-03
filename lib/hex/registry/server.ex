@@ -706,14 +706,15 @@ defmodule Hex.Registry.Server do
     end)
   end
 
-  # The cached entries of a repository are valid for its URL and for the root
-  # keys its registry files were verified with
+  # The cached entries of a repository are valid for its URL, for the root
+  # keys its registry files were verified with and for the lowest key list
+  # version it accepts
   defp repo_marker(repo) do
-    url = Hex.Repo.get_repo(repo).url
+    config = Hex.Repo.get_repo(repo)
 
     case Hex.Repo.root_trust(repo) do
-      nil -> url
-      root_trust -> {url, root_trust}
+      nil -> config.url
+      root_trust -> {config.url, root_trust, Map.get(config, :min_key_list_version) || 0}
     end
   end
 
