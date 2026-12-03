@@ -18,6 +18,7 @@
 * Refuse `--auth-key` for the hexpm repository at `https://repo.hex.pm` in `mix hex.repo add` and `mix hex.repo set` while you are authenticated with `mix hex.user auth`
 * Remove the key of the hexpm repository on `mix hex.user deauth`
 * Fix `mix hex.repo show NAME --public-key` raising for a repository without a public key
+* Fix a command waiting 60 seconds and exiting with a timeout when a registry file isn't gzip data, such as an error page from a proxy
 
 ## v2.7.0 (2026-11-06)
 

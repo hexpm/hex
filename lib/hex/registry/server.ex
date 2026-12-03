@@ -782,11 +782,21 @@ defmodule Hex.Registry.Server do
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:registry, repo, package}, [await: false], fn ->
-      result = Hex.Repo.get_package(repo, package, etag, key_lists, payload_hash)
+      result = fetch(fn -> Hex.Repo.get_package(repo, package, etag, key_lists, payload_hash) end)
       {:get_package, repo, package, result}
     end)
 
     put_request(state, {:package, repo, package}, etag, key_lists)
+  end
+
+  # A fetch that raised would end its task without a message to the registry,
+  # which would wait for the file until the call of the command times out
+  defp fetch(fun) do
+    fun.()
+  rescue
+    exception -> {:error, Exception.message(exception)}
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   defp fetch_policy(repo, name, state, conditional? \\ true) do
@@ -794,7 +804,7 @@ defmodule Hex.Registry.Server do
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:policy, repo, name}, [await: false], fn ->
-      result = Hex.Repo.get_policy(repo, name, etag, key_lists, payload_hash)
+      result = fetch(fn -> Hex.Repo.get_policy(repo, name, etag, key_lists, payload_hash) end)
       {:get_policy, repo, name, result}
     end)
 

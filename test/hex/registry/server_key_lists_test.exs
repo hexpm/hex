@@ -742,6 +742,22 @@ defmodule Hex.Registry.ServerKeyListsTest do
     end)
   end
 
+  test "a package and a policy that aren't gzip data are failed fetches", context do
+    put_file(context, "/packages/foo", "not gzip")
+    put_file(context, "/policies/strict", "not gzip")
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == :error
+      assert_received {:mix_shell, :error, ["Failed to fetch record for acme/foo from registry"]}
+
+      assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+
+      assert Registry.policy("acme", "strict") == :error
+      assert_received {:mix_shell, :error, ["Failed to fetch policy acme/strict from registry"]}
+    end)
+  end
+
   test "an unreachable repository falls back to the cached entry", context do
     put_package(context, "foo", ["1.0.0"])
 
