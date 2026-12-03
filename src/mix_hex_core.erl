@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (6f39bc0), do not edit manually
+%% Vendored from hex_core v0.21.1 (4cc572c), do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -66,6 +66,10 @@
 %%   `http_etag' is for, as a `200' response of a repository with root keys
 %%   gave it in the `x-hex-payload-hash' entry of its headers. The freshness
 %%   header of a `304' response is checked against it (default: `undefined').
+%%   A `200' and a `304' response of a repository with freshness keys also
+%%   have `x-hex-freshness-expires', the Unix time until which the freshness
+%%   header is valid. A caller that uses the cached resource after a failed
+%%   request does so only until that time.
 %%
 %% * `repo_root_threshold' - How many different root keys of `repo_root_keys'
 %%   have to sign the intermediate key list. Required when `repo_root_keys' is

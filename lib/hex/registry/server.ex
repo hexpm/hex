@@ -727,11 +727,13 @@ defmodule Hex.Registry.Server do
   #   {{:published_at, ^repo, _package, _version}, _} -> true
   #   {{:registry_etag, ^repo, _package}, _} -> true
   #   {{:registry_hash, ^repo, _package}, _} -> true
+  #   {{:registry_fresh_until, ^repo, _package}, _} -> true
   #   {{:timestamp, ^repo, _package}, _} -> true
   #   {{:timestamp, ^repo, _package, _version}, _} -> true
   #   {{:policy, ^repo, _name}, _} -> true
   #   {{:policy_etag, ^repo, _name}, _} -> true
   #   {{:policy_hash, ^repo, _name}, _} -> true
+  #   {{:policy_fresh_until, ^repo, _name}, _} -> true
   #   _ -> false
   # end)
 
@@ -746,11 +748,13 @@ defmodule Hex.Registry.Server do
       {{{:published_at, :"$1", :"$2", :"$3"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:registry_etag, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:registry_hash, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
+      {{{:registry_fresh_until, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:timestamp, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:timestamp, :"$1", :"$2", :"$3"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:policy, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:policy_etag, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {{{:policy_hash, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
+      {{{:policy_fresh_until, :"$1", :"$2"}, :_}, [{:"=:=", {:const, repo}, :"$1"}], [true]},
       {:_, [], [false]}
     ]
   end
@@ -829,7 +833,10 @@ defmodule Hex.Registry.Server do
   # update of the command. A response without a valid freshness header to a
   # request with the ETag of a cached entry is then fetched once more in full.
   # A response that still doesn't verify is rejected. The cached entry stays
-  # in the cache and isn't used in its place.
+  # in the cache and isn't used in its place. A fetch that fails is rejected
+  # too when the freshness header that was last verified for the cached entry
+  # has expired: a mirror that answers with errors would otherwise keep Hex on
+  # the entry for longer than it can by serving an old response.
   defp check_result({_kind, repo, _name} = ref, result, state) do
     {request, requests} = Map.pop(state.requests, ref, %{etag: nil, key_lists: nil})
     state = %{state | requests: requests}
@@ -865,14 +872,46 @@ defmodule Hex.Registry.Server do
         {:error, reason} = result
         {:ok, reject(ref, rejected_message(ref, reason), state)}
 
+      not verified?(result) and cached?(ref, state) ->
+        fresh_until = lookup(state.ets, fresh_until_key(ref))
+
+        if fresh_until != nil and fresh_until <= System.system_time(:second) do
+          reason = {:cache_expired, fresh_until, result}
+          {:ok, reject(ref, rejected_message(ref, reason), state)}
+        else
+          {:ok, state}
+        end
+
       true ->
         {:ok, state}
     end
   end
 
+  defp fresh_until_key({:package, repo, package}), do: {:registry_fresh_until, repo, package}
+  defp fresh_until_key({:policy, repo, name}), do: {:policy_fresh_until, repo, name}
+
+  # The time until which the repository stated that the entry is current, from
+  # the freshness header of a verified response. A repository without
+  # freshness keys gives none. Returns whether the stored time changed.
+  defp put_fresh_until(ref, headers, tid) do
+    key = fresh_until_key(ref)
+
+    fresh_until =
+      case headers["x-hex-freshness-expires"] do
+        nil -> nil
+        expires -> String.to_integer(expires)
+      end
+
+    cond do
+      fresh_until == lookup(tid, key) -> false
+      fresh_until == nil -> :ets.delete(tid, key)
+      true -> :ets.insert(tid, {key, fresh_until})
+    end
+  end
+
   # A registry file or a 304 for the cached entry, which hex_core verified
   # with the key lists of the request
-  defp verified?({:ok, {code, _headers, _body}}), do: code in 200..299 or code == 304
+  defp verified?({:ok, {code, _headers, _body}}), do: code in [200, 304]
   defp verified?(_result), do: false
 
   defp cached?({:package, repo, package}, %{ets: tid}),
@@ -906,6 +945,13 @@ defmodule Hex.Registry.Server do
     "untrusted_freshness. The response has no freshness header that a freshness key of " <>
       "the repository signed for this registry file. This may happen because a proxy or " <>
       "some entity is interfering with the download or serves an old registry file."
+  end
+
+  defp rejected_reason({:cache_expired, fresh_until, result}) do
+    "cache_expired, #{failure(result)} and the cached entry isn't used in its place. " <>
+      "The repository stated that the entry was current until #{format_time(fresh_until)} " <>
+      "and the local time is #{format_time(System.system_time(:second))}. " <>
+      "Set HEX_OFFLINE=1 to use the cache"
   end
 
   defp rejected_reason({:freshness_expired, expires_at}) do
@@ -1142,6 +1188,9 @@ defmodule Hex.Registry.Server do
 
   defp key_list_error_message(reason, _now), do: inspect(reason)
 
+  defp failure({:ok, {code, _headers, _body}}), do: "the response has status #{code}"
+  defp failure({:error, reason}), do: "the request failed with #{inspect(reason)}"
+
   defp format_time(unix) do
     case DateTime.from_unix(unix) do
       {:ok, datetime} -> DateTime.to_iso8601(datetime)
@@ -1246,11 +1295,14 @@ defmodule Hex.Registry.Server do
       :ets.insert(tid, {{:registry_hash, repo, package}, payload_hash})
     end
 
+    put_fresh_until({:package, repo, package}, headers, tid)
     :written
   end
 
-  defp write_result({:ok, {304, _, _}}, _repo, _package, _state) do
-    :not_modified
+  defp write_result({:ok, {304, headers, _}}, repo, package, %{ets: tid}) do
+    if put_fresh_until({:package, repo, package}, headers, tid),
+      do: :written,
+      else: :not_modified
   end
 
   defp write_result(other, repo, package, %{ets: tid}) do
@@ -1272,11 +1324,14 @@ defmodule Hex.Registry.Server do
       :ets.insert(tid, {{:policy_hash, repo, name}, payload_hash})
     end
 
+    put_fresh_until({:policy, repo, name}, headers, tid)
     :written
   end
 
-  defp write_policy_result({:ok, {304, _, _}}, _repo, _name, _state) do
-    :not_modified
+  defp write_policy_result({:ok, {304, headers, _}}, repo, name, %{ets: tid}) do
+    if put_fresh_until({:policy, repo, name}, headers, tid),
+      do: :written,
+      else: :not_modified
   end
 
   defp write_policy_result(other, repo, name, %{ets: tid}) do
@@ -1473,6 +1528,7 @@ defmodule Hex.Registry.Server do
   defp delete_package(repo, package, tid) do
     :ets.delete(tid, {:registry_etag, repo, package})
     :ets.delete(tid, {:registry_hash, repo, package})
+    :ets.delete(tid, {:registry_fresh_until, repo, package})
     :ets.delete(tid, {:timestamp, repo, package})
     versions = lookup(tid, {:versions, repo, package}) || []
     :ets.delete(tid, {:versions, repo, package})
