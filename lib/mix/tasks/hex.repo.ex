@@ -215,7 +215,11 @@ defmodule Mix.Tasks.Hex.Repo do
   defp set(name, opts) do
     check_auth_key(name, opts[:url] || get_in(Hex.State.fetch!(:repos), [name, :url]), opts)
     {root_keys, opts} = read_root_keys(name, opts, [:public_key])
-    repo = Map.get(Hex.State.fetch!(:repos), name, %{})
+    repo = Map.fetch!(Hex.State.fetch!(:repos), name)
+
+    # Keys of its own replace the Hex.pm root keys and what comes with them
+    repo =
+      if root_keys || opts[:public_key], do: Hex.Repo.without_hexpm_keys(repo), else: repo
 
     # The root keys the repository has after the command
     new_root_keys =
@@ -243,7 +247,7 @@ defmodule Mix.Tasks.Hex.Repo do
     opts = Keyword.put(opts, :root_threshold, root_threshold)
 
     Hex.State.fetch!(:repos)
-    |> Map.update!(name, &Map.merge(&1, Map.new(opts)))
+    |> Map.put(name, Map.merge(repo, Map.new(opts)))
     |> Hex.Config.update_repos()
   end
 

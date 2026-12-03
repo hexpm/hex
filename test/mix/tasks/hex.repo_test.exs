@@ -431,6 +431,53 @@ defmodule Mix.Tasks.Hex.RepoTest do
       end)
     end
 
+    test "the Hex.pm root keys aren't stored in the config" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        default = Hex.Repo.default_hexpm_repo()
+        Hex.State.put(:repos, %{"hexpm" => default})
+
+        Mix.Tasks.Hex.Repo.run(~w(set hexpm --url http://example.com))
+        assert Hex.Config.read()[:"$repos"]["hexpm"] == %{url: "http://example.com"}
+
+        assert %{root_keys: root_keys, root_threshold: 2, min_key_list_version: 1} =
+                 Hex.Config.read_repos(Hex.Config.read())["hexpm"]
+
+        assert root_keys == default.root_keys
+      end)
+    end
+
+    test "set hexpm with keys of its own replaces the Hex.pm root keys" do
+      in_tmp(fn ->
+        Hex.State.put(:config_home, File.cwd!())
+        Hex.State.put(:repos, %{"hexpm" => Hex.Repo.default_hexpm_repo()})
+        root = write_root_key("root.pem")
+        File.write!("public_key.pem", @public_key)
+
+        Mix.Tasks.Hex.Repo.run(~w(set hexpm --root-key root.pem))
+        stored = Hex.Config.read()[:"$repos"]["hexpm"]
+        assert stored.root_keys == [root]
+        refute Map.has_key?(stored, :root_threshold)
+        refute Map.has_key?(stored, :min_key_list_version)
+
+        assert %{root_keys: [^root]} = repo = Hex.State.fetch!(:repos)["hexpm"]
+        assert Hex.Repo.root_threshold(repo) == 1
+        refute Map.has_key?(repo, :min_key_list_version)
+
+        Mix.Tasks.Hex.Repo.run(~w(set hexpm --public-key public_key.pem))
+        stored = Hex.Config.read()[:"$repos"]["hexpm"]
+        assert stored.public_key == @public_key
+        refute Map.has_key?(stored, :root_keys)
+        refute Map.has_key?(stored, :min_key_list_version)
+
+        Hex.State.put(:repos, Hex.Config.read_repos(Hex.Config.read()))
+        repo = Hex.State.fetch!(:repos)["hexpm"]
+        assert repo.public_key == @public_key
+        refute repo[:root_keys]
+        refute Map.has_key?(repo, :min_key_list_version)
+      end)
+    end
+
     test "set replaces a public key with root keys and root keys with a public key" do
       in_tmp(fn ->
         Hex.State.put(:config_home, File.cwd!())

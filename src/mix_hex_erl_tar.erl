@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (93c8828), do not edit manually
+%% Vendored from hex_core v0.21.1 (b2150aa), do not edit manually
 
 %% This file is a copy of erl_tar.erl from OTP with the following modifications:
 %% 1. Module renamed from erl_tar to mix_hex_erl_tar
