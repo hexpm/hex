@@ -707,14 +707,21 @@ defmodule Hex.Registry.Server do
   end
 
   # The cached entries of a repository are valid for its URL, for the root
-  # keys its registry files were verified with and for the lowest key list
-  # version it accepts
+  # keys its registry files were verified with, for the lowest key list
+  # version it accepts and for the checks that were disabled when they were
+  # fetched
   defp repo_marker(repo) do
     config = Hex.Repo.get_repo(repo)
 
-    case Hex.Repo.root_trust(repo) do
-      nil -> config.url
-      root_trust -> {config.url, root_trust, Map.get(config, :min_key_list_version) || 0}
+    marker =
+      case Hex.Repo.root_trust(repo) do
+        nil -> config.url
+        root_trust -> {config.url, root_trust, Map.get(config, :min_key_list_version) || 0}
+      end
+
+    case Enum.filter([:unsafe_registry, :no_verify_repo_origin], &Hex.State.fetch!/1) do
+      [] -> marker
+      disabled -> {marker, disabled}
     end
   end
 
