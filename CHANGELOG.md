@@ -19,6 +19,7 @@
 * Remove the key of the hexpm repository on `mix hex.user deauth`
 * Fix `mix hex.repo show NAME --public-key` raising for a repository without a public key
 * Fix a command waiting 60 seconds and exiting with a timeout when a registry file isn't gzip data, such as an error page from a proxy
+* Stop using registry entries that were cached with `HEX_UNSAFE_REGISTRY` or `HEX_NO_VERIFY_REPO_ORIGIN` set once the check is enabled again
 
 ## v2.7.0 (2026-11-06)
 

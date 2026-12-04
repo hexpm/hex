@@ -789,6 +789,58 @@ defmodule Hex.Registry.ServerKeyListsTest do
     end)
   end
 
+  test "entries cached with HEX_NO_VERIFY_REPO_ORIGIN are dropped when the check is on again",
+       context do
+    put_package(context, "/packages/foo", "acme", "evil", ["6.6.6"], context.keys.signing)
+    Hex.State.put(:no_verify_repo_origin, true)
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == ["6.6.6"]
+
+      Hex.State.put(:no_verify_repo_origin, false)
+      reopen()
+      Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == :error
+      assert statuses(context, "/packages/foo") == [200, 200]
+    end)
+  end
+
+  test "entries cached with HEX_UNSAFE_REGISTRY are dropped when a public key verifies again",
+       context do
+    public_key =
+      :public_key.pem_encode([
+        :public_key.pem_entry_encode(
+          :RSAPublicKey,
+          rsa_public_key(:public_key.generate_key({:rsa, 2048, 65537}))
+        )
+      ])
+
+    Hex.State.update!(
+      :repos,
+      &put_in(&1["acme"], %{&1["acme"] | root_keys: nil, public_key: public_key})
+    )
+
+    package = %{repository: "acme", name: "foo", releases: []}
+    other_key = :public_key.generate_key({:rsa, 2048, 65537})
+    put_file(context, "/packages/foo", :mix_hex_registry.build_package(package, other_key))
+    Hex.State.put(:unsafe_registry, true)
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == []
+
+      Hex.State.put(:unsafe_registry, false)
+      reopen()
+      Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == :error
+      assert statuses(context, "/packages/foo") == [200, 200]
+    end)
+  end
+
+  defp rsa_public_key({:RSAPrivateKey, _, modulus, exponent, _, _, _, _, _, _, _}),
+    do: {:RSAPublicKey, modulus, exponent}
+
   describe "root threshold" do
     setup do
       other_root = generate_key()
