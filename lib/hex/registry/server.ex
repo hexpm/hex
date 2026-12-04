@@ -706,14 +706,15 @@ defmodule Hex.Registry.Server do
     end)
   end
 
-  # The cached entries of a repository are valid for its URL and for the root
-  # keys its registry files were verified with
+  # The cached entries of a repository are valid for its URL, for the root
+  # keys its registry files were verified with and for the lowest key list
+  # version it accepts
   defp repo_marker(repo) do
-    url = Hex.Repo.get_repo(repo).url
+    config = Hex.Repo.get_repo(repo)
 
     case Hex.Repo.root_trust(repo) do
-      nil -> url
-      root_trust -> {url, root_trust}
+      nil -> config.url
+      root_trust -> {config.url, root_trust, Map.get(config, :min_key_list_version) || 0}
     end
   end
 
@@ -781,11 +782,21 @@ defmodule Hex.Registry.Server do
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:registry, repo, package}, [await: false], fn ->
-      result = Hex.Repo.get_package(repo, package, etag, key_lists, payload_hash)
+      result = fetch(fn -> Hex.Repo.get_package(repo, package, etag, key_lists, payload_hash) end)
       {:get_package, repo, package, result}
     end)
 
     put_request(state, {:package, repo, package}, etag, key_lists)
+  end
+
+  # A fetch that raised would end its task without a message to the registry,
+  # which would wait for the file until the call of the command times out
+  defp fetch(fun) do
+    fun.()
+  rescue
+    exception -> {:error, Exception.message(exception)}
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   defp fetch_policy(repo, name, state, conditional? \\ true) do
@@ -793,7 +804,7 @@ defmodule Hex.Registry.Server do
     key_lists = key_lists(repo, state)
 
     Hex.Parallel.run(:hex_registry_fetcher, {:policy, repo, name}, [await: false], fn ->
-      result = Hex.Repo.get_policy(repo, name, etag, key_lists, payload_hash)
+      result = fetch(fn -> Hex.Repo.get_policy(repo, name, etag, key_lists, payload_hash) end)
       {:get_policy, repo, name, result}
     end)
 
@@ -1170,7 +1181,9 @@ defmodule Hex.Registry.Server do
     do: "untrusted_key_list, a key list isn't signed by a key that the root keys trust"
 
   defp key_list_error_message(:key_list_rollback, _now),
-    do: "key_list_rollback, a key list has a lower version than the stored one"
+    do:
+      "key_list_rollback, a key list has a lower version than the stored one, than the " <>
+        "lowest version set for the repository or than the intermediate key list accepts"
 
   defp key_list_error_message(:key_list_conflict, _now),
     do: "key_list_conflict, a key list has the version of the stored one and other contents"

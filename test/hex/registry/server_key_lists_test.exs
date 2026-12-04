@@ -147,8 +147,14 @@ defmodule Hex.Registry.ServerKeyListsTest do
       root_keys: opts[:root_keys] || [key(keys.root)]
     }
 
+    intermediate =
+      case opts[:min_signing_keys_version] do
+        nil -> intermediate
+        min_version -> Map.put(intermediate, :min_signing_keys_version, min_version)
+      end
+
     signing = %{
-      version: version,
+      version: opts[:signing_version] || version,
       expires_at: expires_at,
       signing_keys: opts[:signing_keys] || [key(keys.signing)],
       freshness_keys: opts[:freshness_keys] || []
@@ -394,6 +400,20 @@ defmodule Hex.Registry.ServerKeyListsTest do
     end)
   end
 
+  test "a signing key list below the version the intermediate key list accepts fails",
+       context do
+    put_key_lists(context, 3, signing_version: 2, min_signing_keys_version: 3)
+    put_package(context, "foo", ["1.0.0"])
+
+    open(fn ->
+      assert_raise Mix.Error,
+                   ~r"key_list_rollback, .* or than the intermediate key list accepts",
+                   fn ->
+                     Registry.prefetch([{"acme", "foo"}])
+                   end
+    end)
+  end
+
   test "a failed update with expired stored key lists fails", context do
     put_package(context, "foo", ["1.0.0"])
     expires_at = System.system_time(:second) - 10
@@ -444,6 +464,27 @@ defmodule Hex.Registry.ServerKeyListsTest do
       keys = cached_keys()
       refute {:versions, "acme", "foo"} in keys
       refute {:registry_etag, "acme", "foo"} in keys
+    end)
+  end
+
+  test "a higher lowest key list version drops the cached entries of the repository", context do
+    put_package(context, "foo", ["1.0.0"])
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == ["1.0.0"]
+
+      Hex.State.update!(:repos, &put_in(&1["acme"][:min_key_list_version], 2))
+      Bypass.down(context.bypass)
+      reopen()
+
+      Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == :error
+
+      keys = cached_keys()
+      refute {:versions, "acme", "foo"} in keys
+      refute {:registry_etag, "acme", "foo"} in keys
+      Bypass.up(context.bypass)
     end)
   end
 
@@ -698,6 +739,22 @@ defmodule Hex.Registry.ServerKeyListsTest do
                    fn -> Registry.policy("acme", "forged") end
 
       assert length(requests(context, "/keys/signing")) == 1
+    end)
+  end
+
+  test "a package and a policy that aren't gzip data are failed fetches", context do
+    put_file(context, "/packages/foo", "not gzip")
+    put_file(context, "/policies/strict", "not gzip")
+
+    open(fn ->
+      assert :ok = Registry.prefetch([{"acme", "foo"}])
+      assert versions("acme", "foo") == :error
+      assert_received {:mix_shell, :error, ["Failed to fetch record for acme/foo from registry"]}
+
+      assert :ok = Registry.prefetch_policies([{"acme", "strict"}])
+
+      assert Registry.policy("acme", "strict") == :error
+      assert_received {:mix_shell, :error, ["Failed to fetch policy acme/strict from registry"]}
     end)
   end
 

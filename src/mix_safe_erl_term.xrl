@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (4cc572c), do not edit manually
+%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
 
 %%% Author  : Robert Virding
 %%% Purpose : Token definitions for Erlang.
