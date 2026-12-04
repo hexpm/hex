@@ -5,7 +5,7 @@ defmodule Hex.RepoRootKeysTest do
     assert %{
              root_keys: [_, _, _] = root_keys,
              root_threshold: 2,
-             min_key_list_version: 1,
+             min_key_list_version: 3,
              public_key: nil
            } = Hex.Repo.default_hexpm_repo()
 
@@ -22,7 +22,7 @@ defmodule Hex.RepoRootKeysTest do
     repos = Hex.Config.read_repos("$repos": %{"hexpm:acme" => %{}})
 
     for name <- ["hexpm", "hexpm:acme"] do
-      assert %{root_keys: ^root_keys, root_threshold: 2, min_key_list_version: 1} = repos[name]
+      assert %{root_keys: ^root_keys, root_threshold: 2, min_key_list_version: 3} = repos[name]
     end
   end
 

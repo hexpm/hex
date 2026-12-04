@@ -6,7 +6,7 @@ defmodule Hex.Repo do
   # The Hex.pm root keys, https://hex.pm/docs/public_keys
   @hexpm_root_keys :mix_hex_core.default_config().repo_root_keys
   @hexpm_root_threshold 2
-  @hexpm_min_key_list_version 1
+  @hexpm_min_key_list_version 3
   @hexpm_key_fields [:root_keys, :root_threshold, :min_key_list_version]
 
   # Responses from a repository, which can be an untrusted mirror, are limited

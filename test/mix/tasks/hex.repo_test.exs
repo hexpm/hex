@@ -451,7 +451,7 @@ defmodule Mix.Tasks.Hex.RepoTest do
         Mix.Tasks.Hex.Repo.run(~w(set hexpm --url http://example.com))
         assert Hex.Config.read()[:"$repos"]["hexpm"] == %{url: "http://example.com"}
 
-        assert %{root_keys: root_keys, root_threshold: 2, min_key_list_version: 1} =
+        assert %{root_keys: root_keys, root_threshold: 2, min_key_list_version: 3} =
                  Hex.Config.read_repos(Hex.Config.read())["hexpm"]
 
         assert root_keys == default.root_keys
