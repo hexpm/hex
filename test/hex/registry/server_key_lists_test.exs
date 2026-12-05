@@ -589,15 +589,17 @@ defmodule Hex.Registry.ServerKeyListsTest do
     end)
   end
 
-  test "a signing key list that expires too far ahead fails with both times", context do
-    put_package(context, "foo", ["1.0.0"])
-    put_key_lists(context, 1, expires_at: System.system_time(:second) + 61 * @day)
+  for days <- [61, 401] do
+    test "key lists that expire #{days} days ahead fail with both times", context do
+      put_package(context, "foo", ["1.0.0"])
+      put_key_lists(context, 1, expires_at: System.system_time(:second) + unquote(days) * @day)
 
-    open(fn ->
-      assert_raise Mix.Error,
-                   ~r"key_list_expiry_too_far, the signing key list expires at \d{4}-.*Z, more than 60 days after the local time, which is \d{4}-.*Z",
-                   fn -> Registry.prefetch([{"acme", "foo"}]) end
-    end)
+      open(fn ->
+        assert_raise Mix.Error,
+                     ~r"key_list_expiry_too_far, a key list expires at \d{4}-.*Z, more than 60 days \(the signing key list\) or 400 days \(the intermediate key list\) after the local time, which is \d{4}-.*Z",
+                     fn -> Registry.prefetch([{"acme", "foo"}]) end
+      end)
+    end
   end
 
   test "a revoked key drops the cached entries of the repositories with its root keys",
