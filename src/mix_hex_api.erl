@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
+%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
 
 %% @doc
 %% Hex HTTP API
@@ -64,9 +64,11 @@ join_path_segments(Segments) ->
 
 %% @private
 %% Raises `badarg' for a segment that is not valid UTF-8, so every OTP release
-%% rejects the same input.
+%% rejects the same input, and for an empty segment, because a server that
+%% drops empty segments routes the path to the parent collection.
 encode_path_segment(Segment) ->
     case unicode:characters_to_binary(Segment) of
+        <<>> -> error(badarg, [Segment]);
         <<".">> -> <<"%2E">>;
         <<"..">> -> <<"%2E%2E">>;
         Binary when is_binary(Binary) -> quote(Binary);

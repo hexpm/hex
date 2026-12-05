@@ -1201,9 +1201,10 @@ defmodule Hex.Registry.Server do
   end
 
   defp key_list_error_message({:key_list_expiry_too_far, expires_at}, now) do
-    "key_list_expiry_too_far, the signing key list expires at #{format_time(expires_at)}, " <>
-      "more than 60 days after the local time, which is #{format_time(now)}. " <>
-      "A wrong clock on this machine causes the same error"
+    "key_list_expiry_too_far, a key list expires at #{format_time(expires_at)}, more than " <>
+      "60 days (the signing key list) or 400 days (the intermediate key list) after the " <>
+      "local time, which is #{format_time(now)}. A wrong clock on this machine causes " <>
+      "the same error"
   end
 
   defp key_list_error_message(reason, _now), do: inspect(reason)

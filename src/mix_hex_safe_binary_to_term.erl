@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
+%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
 
 %% @hidden
 %% Safe deserialization of Erlang terms from binary.

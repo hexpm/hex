@@ -2,7 +2,8 @@ defmodule Hex.State do
   @moduledoc false
 
   @name __MODULE__
-  @api_url "https://hex.pm/api"
+  @hex_core_config :mix_hex_core.default_config()
+  @api_url @hex_core_config.api_url
   @pbkdf2_iters 32_768
 
   def default_api_url(), do: @api_url
@@ -28,7 +29,7 @@ defmodule Hex.State do
     workload_identity_audience: %{
       env: ["HEX_WORKLOAD_IDENTITY_AUDIENCE"],
       config: [:workload_identity_audience],
-      default: "hexpm",
+      default: @hex_core_config.workload_identity_audience,
       skip_env_if_empty: true
     },
     cache_home: %{

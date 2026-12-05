@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
+%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -77,7 +77,7 @@
 %%
 %% * `repo_min_key_list_version' - The lowest version of the intermediate key
 %%   list that is accepted, from the repository and in `repo_key_lists'.
-%%   `0' for a repository whose config doesn't set it (defaults to `1', for
+%%   `0' for a repository whose config doesn't set it (defaults to `3', for
 %%   the hexpm root keys).
 %%
 %% * `repo_url' - URL to the repository (default: `https://repo.hex.pm').
@@ -210,7 +210,7 @@ default_config() ->
         repo_root_keys => ?HEXPM_ROOT_KEYS,
         repo_key_lists => undefined,
         repo_root_threshold => 2,
-        repo_min_key_list_version => 1,
+        repo_min_key_list_version => 3,
         repo_payload_hash => undefined,
         repo_url => <<"https://repo.hex.pm">>,
         repo_organization => undefined,

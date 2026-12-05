@@ -1,19 +1,22 @@
 defmodule Hex.Repo do
   @moduledoc false
 
-  @hexpm_url "https://repo.hex.pm"
+  @hex_core_config :mix_hex_core.default_config()
+
+  @hexpm_url @hex_core_config.repo_url
 
   # The Hex.pm root keys, https://hex.pm/docs/public_keys
-  @hexpm_root_keys :mix_hex_core.default_config().repo_root_keys
-  @hexpm_root_threshold 2
-  @hexpm_min_key_list_version 1
+  @hexpm_root_keys @hex_core_config.repo_root_keys
+  @hexpm_root_threshold @hex_core_config.repo_root_threshold
+  @hexpm_min_key_list_version @hex_core_config.repo_min_key_list_version
   @hexpm_key_fields [:root_keys, :root_threshold, :min_key_list_version]
 
   # Responses from a repository, which can be an untrusted mirror, are limited
-  # to the largest file Hex downloads from one, a package or docs tarball,
-  # which hex_core limits to 16 MiB with tarball_max_size and
-  # docs_tarball_max_size
-  @max_body_size 16 * 1024 * 1024
+  # to the largest file Hex downloads from one, a package or docs tarball
+  @max_body_size max(
+                   @hex_core_config.tarball_max_size,
+                   @hex_core_config.docs_tarball_max_size
+                 )
 
   def fetch_repo(repo) do
     repo = repo || "hexpm"
