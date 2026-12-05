@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
+%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -375,7 +375,9 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
                     Error
             end;
         {ok, {304, RespHeaders, Body}} ->
-            RespHeaders0 = maps:remove(?FRESHNESS_EXPIRES_HEADER, RespHeaders),
+            RespHeaders0 = maps:without(
+                [?PAYLOAD_HASH_HEADER, ?FRESHNESS_EXPIRES_HEADER], RespHeaders
+            ),
             case check_not_modified(RespHeaders0, Config) of
                 {ok, ExpiresAt} -> {ok, {304, freshness_expires(RespHeaders0, ExpiresAt), Body}};
                 {error, _} = Error -> Error

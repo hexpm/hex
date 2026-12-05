@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
+%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
 
 %% @doc
 %% HTTP contract.
@@ -34,7 +34,10 @@ request(Config, Method, URI, Headers, Body) when is_binary(URI) and is_map(Heade
     {Adapter, AdapterConfig} = adapter(Config),
     UserAgentFragment = maps:get(http_user_agent_fragment, Config),
     Headers2 = put_new(<<"user-agent">>, user_agent(UserAgentFragment), Headers),
-    Adapter:request(Method, URI, Headers2, Body, AdapterConfig).
+    case valid_headers(Headers2) of
+        true -> Adapter:request(Method, URI, Headers2, Body, AdapterConfig);
+        false -> {error, invalid_header}
+    end.
 
 -spec request_to_file(
     mix_hex_core:config(), method(), URI :: binary(), headers(), body(), file:name_all()
@@ -46,7 +49,10 @@ request_to_file(Config, Method, URI, Headers, Body, Filename) when
     {Adapter, AdapterConfig} = adapter(Config),
     UserAgentFragment = maps:get(http_user_agent_fragment, Config),
     Headers2 = put_new(<<"user-agent">>, user_agent(UserAgentFragment), Headers),
-    Adapter:request_to_file(Method, URI, Headers2, Body, Filename, AdapterConfig).
+    case valid_headers(Headers2) of
+        true -> Adapter:request_to_file(Method, URI, Headers2, Body, Filename, AdapterConfig);
+        false -> {error, invalid_header}
+    end.
 
 %% @doc
 %% The `error' parameter of the first Bearer challenge that has one in a
@@ -94,6 +100,19 @@ adapter(Config) ->
             ),
             {Adapter, AdapterConfig}
     end.
+
+%% @private
+%% A carriage return or line feed in a header name or value would start a new
+%% header line in the request.
+valid_headers(Headers) ->
+    maps:fold(
+        fun(Name, Value, Valid) ->
+            Valid andalso
+                binary:match(<<Name/binary, Value/binary>>, [<<"\r">>, <<"\n">>]) =:= nomatch
+        end,
+        true,
+        Headers
+    ).
 
 %% @private
 put_new(Key, Value, Map) ->

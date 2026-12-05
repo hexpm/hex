@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (31e17c9), do not edit manually
+%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
 
 %% @doc
 %% Functions for encoding and decoding Hex registries.
@@ -82,7 +82,25 @@
 
 %% A signing key list can expire at most this many seconds from now
 -define(SIGNING_KEYS_MAX_VALIDITY, 60 * 24 * 60 * 60).
+%% An intermediate key list can expire at most this many seconds from now
+-define(INTERMEDIATE_KEYS_MAX_VALIDITY, 400 * 24 * 60 * 60).
+%% A freshness key is named by a signing key list, so a freshness entry isn't
+%% valid for longer than such a list
+-define(FRESHNESS_MAX_VALIDITY, ?SIGNING_KEYS_MAX_VALIDITY).
 -define(MAX_SIGNATURES, 16).
+%% The payload of a key list is decoded before its signatures are verified,
+%% because the list names the root keys that it revokes
+-define(KEY_LIST_MAX_UNCOMPRESSED_SIZE, 64 * 1024).
+%% A DER-encoded SubjectPublicKeyInfo of a P-256 or P-384 key up to the
+%% coordinates of the uncompressed point
+-define(P256_PUBLIC_KEY,
+    <<16#30, 16#59, 16#30, 16#13, 6, 7, 16#2A, 16#86, 16#48, 16#CE, 16#3D, 2, 1, 6, 8, 16#2A, 16#86,
+        16#48, 16#CE, 16#3D, 3, 1, 7, 3, 16#42, 0, 4>>
+).
+-define(P384_PUBLIC_KEY,
+    <<16#30, 16#76, 16#30, 16#10, 6, 7, 16#2A, 16#86, 16#48, 16#CE, 16#3D, 2, 1, 6, 5, 16#2B, 16#81,
+        4, 0, 16#22, 3, 16#62, 0, 4>>
+).
 
 %%====================================================================
 %% API functions
@@ -311,8 +329,9 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %% `Fetched' and `Stored' hold the files `keys/intermediate' and
 %% `keys/signing' as the repository serves them. `Stored' is `none' for a
 %% client without stored lists. Stored lists whose intermediate key list
-%% can't be decoded or has a version below `min_version' count as `none', and
-%% a stored signing key list that can't be decoded isn't used.
+%% can't be decoded count as `none', and a stored signing key list that can't
+%% be decoded isn't used. The versions of stored lists whose intermediate key
+%% list has a version below `min_version' aren't compared.
 %%
 %% Options:
 %%
@@ -326,8 +345,9 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %% The second map of the result has:
 %%
 %%   * `revoked' - `true' when a key that is usable in the stored lists
-%%     isn't usable in the fetched ones. The client then drops the registry
-%%     files it cached.
+%%     isn't usable in the fetched ones, also when the stored lists are
+%%     below `min_version'. The client then drops the registry files it
+%%     cached.
 %%   * `root_keys_retiring' - `true' when the fetched intermediate key list
 %%     marks no configured root key `KEY_ACTIVE'. The client then tells the
 %%     user to update it.
@@ -337,7 +357,10 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %% Errors:
 %%
 %%   * `untrusted_key_list' - a list isn't signed by the keys trusted for
-%%     it, or by too few root keys, or can't be decoded
+%%     it, or by too few root keys, or can't be decoded, or the intermediate
+%%     key list doesn't keep a configured root key revoked that the stored
+%%     list revokes, or has a root key of an ECDSA algorithm in another
+%%     encoding than DER with a named curve and the uncompressed point
 %%   * `key_list_rollback' - a list has a lower version than the stored one,
 %%     than `min_version', or, for the signing key list, than the
 %%     `min_signing_keys_version' of the intermediate key list
@@ -345,7 +368,8 @@ trusted_root_keys(ConfiguredRootKeys, #{root_keys := StoredRootKeys}) ->
 %%     different contents
 %%   * `{key_list_expired, ExpiresAt}' - a list is expired
 %%   * `{key_list_expiry_too_far, ExpiresAt}' - the signing key list expires
-%%     more than 60 days from now
+%%     more than 60 days from now, or the intermediate key list more than 400
+%%     days from now
 -spec update_key_lists(key_lists(), key_lists() | none, key_lists_opts()) ->
     {ok, key_lists(), #{
         revoked := boolean(),
@@ -358,15 +382,20 @@ update_key_lists(
 ) ->
     MinVersion = maps:get(min_version, Opts, 0),
     Now = maps:get(now, Opts, erlang:system_time(second)),
-    Stored = stored_key_lists(Stored0, MinVersion),
+    Decoded = stored_key_lists(Stored0),
+    Stored =
+        case Decoded of
+            #{intermediate := #{list := #{version := Version}}} when Version < MinVersion -> none;
+            _ -> Decoded
+        end,
     try
         Threshold = root_threshold(Opts),
         Intermediate = newest_intermediate_keys(
-            Fetched, Stored, RootKeys, Threshold, MinVersion, Now
+            Fetched, Stored, stored_root_keys(Decoded), RootKeys, Threshold, MinVersion, Now
         ),
         Signing = newest_signing_keys(Fetched, Stored, Intermediate, Now),
         Info = maps:merge(
-            #{revoked => revoked(Stored, Intermediate, Signing)},
+            #{revoked => revoked(Decoded, Intermediate, Signing)},
             root_keys_retiring(RootKeys, Intermediate)
         ),
         {ok, maps:with([intermediate, signing], Fetched), Info}
@@ -450,7 +479,8 @@ build_freshness(PayloadHash, ExpiresAt, FreshnessKeys) ->
 %% then.
 %%
 %% An entry of the header counts when a usable freshness key signed it for
-%% the payload hash. Entries that can't be parsed are skipped.
+%% the payload hash and it expires at most 60 days from now. Entries that
+%% can't be parsed are skipped.
 %%
 %% Options:
 %%
@@ -475,6 +505,7 @@ check_freshness(Header, PayloadHash, SigningKeys, Opts) ->
             Valid = [
                 ExpiresAt
              || #{expires := ExpiresAt} = Entry <- freshness_entries(Header),
+                ExpiresAt =< Now + ?FRESHNESS_MAX_VALIDITY,
                 valid_freshness_entry(Entry, PayloadHash, Keys)
             ],
             case Valid of
@@ -540,11 +571,20 @@ decode_signed(Signed) ->
 %% @private
 -spec decode_and_verify_signed(binary(), public_key()) -> {ok, binary()} | {error, term()}.
 decode_and_verify_signed(Signed, PublicKey) ->
-    #{payload := Payload, signature := Signature} = decode_signed(Signed),
-    case verify(Payload, Signature, PublicKey) of
-        true -> {ok, Payload};
-        false -> {error, bad_signature};
-        {error, Reason} -> {error, Reason}
+    try
+        check_signature_entries(Signed, 3),
+        decode_signed(Signed)
+    of
+        #{payload := Payload, signature := Signature} when is_binary(Payload) ->
+            case verify(Payload, Signature, PublicKey) of
+                true -> {ok, Payload};
+                false -> {error, bad_signature};
+                {error, Reason} -> {error, Reason}
+            end;
+        _ ->
+            {error, bad_signature}
+    catch
+        error:{gpb_error, _} -> {error, bad_signature}
     end.
 
 %% @doc
@@ -575,9 +615,26 @@ public_key_der(#'ECPrivateKey'{parameters = {namedCurve, Curve} = Parameters} = 
 -spec public_key_algorithm(binary()) ->
     {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384'} | error.
 public_key_algorithm(PublicKey) ->
+    case ec_public_key(PublicKey) of
+        {ok, Algorithm, _Key} -> {ok, Algorithm};
+        error -> error
+    end.
+
+%% @private
+%% Keys are compared by their `public_key' bytes, so a key is accepted in one
+%% encoding only: DER with a named curve and the uncompressed point, which is
+%% a fixed prefix followed by the two coordinates.
+ec_public_key(<<Prefix:27/binary, _:64/binary>> = PublicKey) when Prefix =:= ?P256_PUBLIC_KEY ->
+    decode_ec_public_key(PublicKey, 'KEY_ALGORITHM_ECDSA_P256_SHA256');
+ec_public_key(<<Prefix:24/binary, _:96/binary>> = PublicKey) when Prefix =:= ?P384_PUBLIC_KEY ->
+    decode_ec_public_key(PublicKey, 'KEY_ALGORITHM_ECDSA_P384_SHA384');
+ec_public_key(_PublicKey) ->
+    error.
+
+%% @private
+decode_ec_public_key(PublicKey, Algorithm) ->
     try public_key:pem_entry_decode({'SubjectPublicKeyInfo', PublicKey, not_encrypted}) of
-        {#'ECPoint'{}, {namedCurve, ?'secp256r1'}} -> {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256'};
-        {#'ECPoint'{}, {namedCurve, ?'secp384r1'}} -> {ok, 'KEY_ALGORITHM_ECDSA_P384_SHA384'};
+        {#'ECPoint'{}, {namedCurve, _}} = Key -> {ok, Algorithm, Key};
         _ -> error
     catch
         error:_ -> error
@@ -732,12 +789,10 @@ freshness_payload(ExpiresAt, PayloadHash) ->
     <<ExpiresAt:64/signed-big, PayloadHash/binary>>.
 
 %% @private
-stored_key_lists(none, _MinVersion) ->
+stored_key_lists(none) ->
     none;
-stored_key_lists(#{intermediate := _, signing := _} = Stored, MinVersion) ->
+stored_key_lists(#{intermediate := _, signing := _} = Stored) ->
     try decode_key_list(intermediate, Stored) of
-        #{list := #{version := Version}} when Version < MinVersion ->
-            none;
         Intermediate ->
             Signing =
                 try
@@ -754,25 +809,52 @@ stored_key_lists(#{intermediate := _, signing := _} = Stored, MinVersion) ->
 %% The list has to verify with the root keys that the stored list trusts and
 %% with the ones that it trusts itself, which is what unpack_key_lists/2
 %% checks once the list is stored.
-newest_intermediate_keys(Fetched, Stored, RootKeys, Threshold, MinVersion, Now) ->
-    #{payload := Payload, list := #{version := Version} = List} =
+%%
+%% `StoredRootKeys' is the stored intermediate key list also when it is below
+%% `MinVersion', so the root keys that it revokes stay revoked. `Stored' is
+%% `none' then, and only the versions aren't compared.
+newest_intermediate_keys(Fetched, Stored, StoredRootKeys, RootKeys, Threshold, MinVersion, Now) ->
+    #{payload := Payload, list := #{version := Version, expires_at := ExpiresAt} = List} =
         Intermediate = decode_key_list(intermediate, Fetched),
+    Trusted = trusted_root_keys(trusted_root_keys(RootKeys, StoredRootKeys), List),
+    signers(intermediate_keys, Intermediate, Trusted) >= Threshold orelse
+        throw({key_list_error, untrusted_key_list}),
     case Stored of
         none ->
-            Version < MinVersion andalso throw({key_list_error, key_list_rollback}),
-            StoredList = none;
-        #{
-            intermediate := #{
-                payload := StoredPayload, list := #{version := StoredVersion} = StoredList
-            }
-        } ->
+            Version < MinVersion andalso throw({key_list_error, key_list_rollback});
+        #{intermediate := #{payload := StoredPayload, list := #{version := StoredVersion}}} ->
             Version < StoredVersion andalso throw({key_list_error, key_list_rollback}),
             Version =:= StoredVersion andalso Payload =/= StoredPayload andalso
                 throw({key_list_error, key_list_conflict})
     end,
-    Trusted = trusted_root_keys(trusted_root_keys(RootKeys, StoredList), List),
-    verify_key_list(intermediate_keys, Intermediate, Trusted, Threshold, Now),
+    keeps_revoked_root_keys(RootKeys, StoredRootKeys, List) orelse
+        throw({key_list_error, untrusted_key_list}),
+    ExpiresAt =< Now andalso throw({key_list_error, {key_list_expired, ExpiresAt}}),
+    ExpiresAt > Now + ?INTERMEDIATE_KEYS_MAX_VALIDITY andalso
+        throw({key_list_error, {key_list_expiry_too_far, ExpiresAt}}),
     List.
+
+%% @private
+stored_root_keys(none) -> none;
+stored_root_keys(#{intermediate := #{list := List}}) -> List.
+
+%% @private
+%% A configured root key that the stored list revokes stays revoked. A
+%% fetched list that leaves the key out, or lists it as usable, would make a
+%% client trust it again.
+keeps_revoked_root_keys(_RootKeys, none, _List) ->
+    true;
+keeps_revoked_root_keys(RootKeys, StoredList, List) ->
+    Configured = [PublicKey || #{public_key := PublicKey} <- RootKeys],
+    Revoked = fun(Keys) ->
+        [
+            PublicKey
+         || #{public_key := PublicKey} = Key <- Keys,
+            not usable_root_key(Key),
+            lists:member(PublicKey, Configured)
+        ]
+    end,
+    Revoked(maps:get(root_keys, StoredList, [])) -- Revoked(maps:get(root_keys, List, [])) =:= [].
 
 %% @private
 %% A stored signing key list only counts for the rollback check when a
@@ -855,9 +937,9 @@ signed_key_list(KeyList, #{payload := Payload, signatures := Signatures}, Keys) 
 %% A list that can't be decoded gets the same error as one without a valid
 %% signature
 decode_key_list(Name, KeyLists) ->
-    MaxSize = maps:get(registry_max_uncompressed_size, mix_hex_core:default_config()),
     try
-        {ok, SignedKeys} = gunzip(maps:get(Name, KeyLists), MaxSize),
+        {ok, SignedKeys} = gunzip(maps:get(Name, KeyLists), ?KEY_LIST_MAX_UNCOMPRESSED_SIZE),
+        check_signature_entries(SignedKeys, 2),
         #{payload := Payload, signatures := Signatures} =
             mix_hex_pb_signed:decode_msg(SignedKeys, 'SignedKeys'),
         #{version := Version, expires_at := ExpiresAt} =
@@ -867,10 +949,24 @@ decode_key_list(Name, KeyLists) ->
                 signing -> decode_signing_keys(Payload)
             end,
         true = is_integer(Version) andalso is_integer(ExpiresAt),
+        %% A root key in another encoding wouldn't match the configured key
+        %% that its status is for
+        true = lists:all(fun root_key_encoding/1, maps:get(root_keys, List, [])),
         #{payload => Payload, signatures => Signatures, list => List}
     catch
         error:_ -> throw({key_list_error, untrusted_key_list})
     end.
+
+%% @private
+%% A root key that names one of the ECDSA algorithms is a key of it in the
+%% accepted encoding. A key of another algorithm is skipped.
+root_key_encoding(#{algorithm := Algorithm, public_key := PublicKey}) when
+    Algorithm =:= 'KEY_ALGORITHM_ECDSA_P256_SHA256';
+    Algorithm =:= 'KEY_ALGORITHM_ECDSA_P384_SHA384'
+->
+    public_key_algorithm(PublicKey) =:= {ok, Algorithm};
+root_key_encoding(_Key) ->
+    true.
 
 %% @private
 revoked(none, _Intermediate, _Signing) ->
@@ -973,8 +1069,11 @@ ecdsa_sign(Message, #'ECPrivateKey'{parameters = {namedCurve, ?'secp384r1'}} = K
 %% @private
 %% A message that can't be decoded gets the same error as one without a
 %% valid signature
-decode_and_verify(MessageName, Binary, Prefix, Keys) ->
-    try mix_hex_pb_signed:decode_msg(Binary, MessageName) of
+decode_and_verify('Signed' = MessageName, Binary, Prefix, Keys) ->
+    try
+        check_signature_entries(Binary, 3),
+        mix_hex_pb_signed:decode_msg(Binary, MessageName)
+    of
         #{payload := Payload, signatures := Signatures} when is_binary(Payload) ->
             case signed_by(<<Prefix/binary, Payload/binary>>, Signatures, Keys) of
                 true -> {ok, Payload};
@@ -985,6 +1084,68 @@ decode_and_verify(MessageName, Binary, Prefix, Keys) ->
     catch
         error:{gpb_error, _} -> {error, bad_signature}
     end.
+
+%% @private
+%% The signatures aren't signed, and the decoder builds a term for each
+%% entry, so a message with more entries than a client verifies isn't
+%% decoded. Raises the error of a message that can't be decoded.
+check_signature_entries(Binary, Field) ->
+    case signature_entries(Binary, (Field bsl 3) bor 2, 0) > ?MAX_SIGNATURES of
+        true -> erlang:error({gpb_error, too_many_signatures});
+        false -> ok
+    end.
+
+%% @private
+%% Counts the fields with the key `Entry' at the top level of a message, up
+%% to one more than the limit. A message that this can't read to its end
+%% counts as over the limit, because the decoder skips some fields that this
+%% doesn't read and decodes the entries after them.
+signature_entries(_Binary, _Entry, Count) when Count > ?MAX_SIGNATURES ->
+    Count;
+signature_entries(<<>>, _Entry, Count) ->
+    Count;
+signature_entries(Binary, Entry, Count) ->
+    case next_field(Binary) of
+        {Entry, Rest} -> signature_entries(Rest, Entry, Count + 1);
+        {_Other, Rest} -> signature_entries(Rest, Entry, Count);
+        error -> ?MAX_SIGNATURES + 1
+    end.
+
+%% @private
+%% The key of the first field of a message, which is its number and wire
+%% type, and the bytes after the field
+next_field(Binary) ->
+    try
+        {Key, Rest0} = varint(Binary),
+        Rest =
+            case Key band 7 of
+                0 ->
+                    {_Value, Rest1} = varint(Rest0),
+                    Rest1;
+                1 ->
+                    <<_:8/binary, Rest1/binary>> = Rest0,
+                    Rest1;
+                2 ->
+                    {Length, Rest1} = varint(Rest0),
+                    <<_:Length/binary, Rest2/binary>> = Rest1,
+                    Rest2;
+                5 ->
+                    <<_:4/binary, Rest1/binary>> = Rest0,
+                    Rest1
+            end,
+        {Key, Rest}
+    catch
+        error:_ -> error
+    end.
+
+%% @private
+varint(Binary) ->
+    varint(Binary, 0, 0).
+
+varint(<<1:1, Bits:7, Rest/binary>>, Shift, Value) when Shift < 64 ->
+    varint(Rest, Shift + 7, Value bor (Bits bsl Shift));
+varint(<<0:1, Bits:7, Rest/binary>>, Shift, Value) when Shift < 64 ->
+    {Value bor (Bits bsl Shift), Rest}.
 
 %% @private
 usable_keys(Keys) ->
@@ -1031,12 +1192,12 @@ valid_signature(_Message, _Signature, _Key) ->
 %% The key has to be on the curve of its algorithm
 ecdsa_verify(Message, Signature, PublicKey, Algorithm) ->
     try
-        case public_key:pem_entry_decode({'SubjectPublicKeyInfo', PublicKey, not_encrypted}) of
-            {#'ECPoint'{}, {namedCurve, ?'secp256r1'}} = ECPublicKey when
+        case ec_public_key(PublicKey) of
+            {ok, 'KEY_ALGORITHM_ECDSA_P256_SHA256', ECPublicKey} when
                 Algorithm =:= 'KEY_ALGORITHM_ECDSA_P256_SHA256'
             ->
                 public_key:verify(Message, sha256, Signature, ECPublicKey);
-            {#'ECPoint'{}, {namedCurve, ?'secp384r1'}} = ECPublicKey when
+            {ok, 'KEY_ALGORITHM_ECDSA_P384_SHA384', ECPublicKey} when
                 Algorithm =:= 'KEY_ALGORITHM_ECDSA_P384_SHA384'
             ->
                 public_key:verify(Message, sha384, Signature, ECPublicKey);
