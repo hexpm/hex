@@ -1,5 +1,7 @@
 # CHANGELOG
 
+## v2.9.0-dev
+
 ## v2.8.0 (2026-12-07)
 
 ### Backwards incompatible changes

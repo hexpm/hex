@@ -1,7 +1,7 @@
 defmodule Hex.MixProject do
   use Mix.Project
 
-  @version "2.8.0"
+  @version "2.9.0-dev"
 
   def project do
     [
