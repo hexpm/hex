@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
+%% Vendored from hex_core v0.22.0 (e15d3a2), do not edit manually
 
 %% @doc
 %% Hex HTTP API

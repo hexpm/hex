@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.21.1 (910dee5), do not edit manually
+%% Vendored from hex_core v0.22.0 (e15d3a2), do not edit manually
 
 %% @doc
 %% Repo API.
@@ -358,7 +358,7 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
 
     case get(Config, build_url(Config, Segments), ReqHeaders) of
         {ok, {200, RespHeaders, Compressed}} ->
-            case mix_hex_registry:gunzip(Compressed, registry_max_uncompressed_size(Config)) of
+            case gunzip(Compressed, Config) of
                 {ok, Signed} ->
                     %% The payload hash and the freshness expiry are only ever
                     %% the ones computed here
@@ -384,6 +384,22 @@ get_protobuf(Config, Resource, Segments, Decoder) ->
             end;
         Other ->
             Other
+    end.
+
+%% @private
+%% A resource of a repository with root keys that isn't gzip data gets the
+%% error of a resource without a valid signature.
+gunzip(Compressed, Config) ->
+    MaxSize = registry_max_uncompressed_size(Config),
+    case maps:get(repo_root_keys, Config, undefined) of
+        undefined ->
+            mix_hex_registry:gunzip(Compressed, MaxSize);
+        _RootKeys ->
+            try
+                mix_hex_registry:gunzip(Compressed, MaxSize)
+            catch
+                error:data_error -> {error, untrusted_signature}
+            end
     end.
 
 %% @private

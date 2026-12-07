@@ -745,6 +745,19 @@ defmodule Hex.Registry.ServerKeyListsTest do
   end
 
   test "a package and a policy that aren't gzip data are failed fetches", context do
+    public_key =
+      :public_key.pem_encode([
+        :public_key.pem_entry_encode(
+          :RSAPublicKey,
+          rsa_public_key(:public_key.generate_key({:rsa, 2048, 65537}))
+        )
+      ])
+
+    Hex.State.update!(
+      :repos,
+      &put_in(&1["acme"], %{&1["acme"] | root_keys: nil, public_key: public_key})
+    )
+
     put_file(context, "/packages/foo", "not gzip")
     put_file(context, "/policies/strict", "not gzip")
 
@@ -757,6 +770,16 @@ defmodule Hex.Registry.ServerKeyListsTest do
 
       assert Registry.policy("acme", "strict") == :error
       assert_received {:mix_shell, :error, ["Failed to fetch policy acme/strict from registry"]}
+    end)
+  end
+
+  test "a package that isn't gzip data is rejected with the root keys", context do
+    put_file(context, "/packages/foo", "not gzip")
+
+    open(fn ->
+      assert_raise Mix.Error,
+                   ~r"Failed to fetch record for acme/foo from registry: untrusted_signature",
+                   fn -> Registry.prefetch([{"acme", "foo"}]) && versions("acme", "foo") end
     end)
   end
 
