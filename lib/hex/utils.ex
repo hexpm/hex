@@ -443,7 +443,7 @@ defmodule Hex.Utils do
   def open_cmd(path) do
     case :os.type() do
       {:win32, _} ->
-        {"cmd", win_cmd_args(path)}
+        {"rundll32", win_open_args(path)}
 
       {:unix, :darwin} ->
         {"open", [path]}
@@ -454,8 +454,8 @@ defmodule Hex.Utils do
             {"xdg-open", [path]}
 
           # When inside WSL
-          System.find_executable("cmd.exe") ->
-            {"cmd.exe", win_cmd_args(path)}
+          System.find_executable("rundll32.exe") ->
+            {"rundll32.exe", win_open_args(path)}
 
           true ->
             {"open", [path]}
@@ -463,24 +463,11 @@ defmodule Hex.Utils do
     end
   end
 
-  # `start` takes its first quoted argument as the window title, so the empty
-  # string keeps the path in the position `start` opens. cmd.exe parses the rest
-  # of the command line before `start` sees it, so every character it acts on is
-  # escaped with a caret; the caret itself goes first so the ones added here are
-  # not escaped again. A caret inside `%NAME%` is not removed until after the
-  # expansion pass has looked the name up and failed, which is what keeps an
-  # environment variable's contents out of the command line.
-  @win_cmd_metacharacters ["^", "&", "|", "<", ">", "(", ")", "\"", "%"]
-
+  # rundll32 hands the path to the shell's URL handler without a command
+  # interpreter reading it.
   @doc false
-  def win_cmd_args(path) do
-    ["/c", "start", "", escape_win_cmd(path)]
-  end
-
-  defp escape_win_cmd(path) do
-    Enum.reduce(@win_cmd_metacharacters, path, fn character, path ->
-      String.replace(path, character, "^" <> character)
-    end)
+  def win_open_args(path) do
+    ["url.dll,FileProtocolHandler", path]
   end
 
   @doc """

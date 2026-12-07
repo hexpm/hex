@@ -102,25 +102,10 @@ defmodule Hex.UtilsTest do
     end
   end
 
-  describe "win_cmd_args/1" do
-    test "passes the empty title argument start expects" do
-      assert Hex.Utils.win_cmd_args("https://hex.pm/organizations/authorize/abc") ==
-               ["/c", "start", "", "https://hex.pm/organizations/authorize/abc"]
-    end
-
-    test "escapes the characters cmd.exe acts on" do
-      assert Hex.Utils.win_cmd_args(~s|https://hex.pm/?a=1&b=2\|c<d>e(f)g"h^i|) ==
-               [
-                 "/c",
-                 "start",
-                 "",
-                 ~s|https://hex.pm/?a=1^&b=2^\|c^<d^>e^(f^)g^"h^^i|
-               ]
-    end
-
-    test "escapes the percent signs cmd.exe expands environment variables from" do
-      assert Hex.Utils.win_cmd_args("https://hex.pm/%COMSPEC%") ==
-               ["/c", "start", "", "https://hex.pm/^%COMSPEC^%"]
+  describe "win_open_args/1" do
+    test "passes the path as one argument without changing it" do
+      assert Hex.Utils.win_open_args("https://hex.pm/?k=%OS:T=%&calc.exe") ==
+               ["url.dll,FileProtocolHandler", "https://hex.pm/?k=%OS:T=%&calc.exe"]
     end
   end
 
