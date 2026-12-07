@@ -1,13 +1,17 @@
 # CHANGELOG
 
-## v2.8.0-dev
+## v2.8.0 (2026-12-07)
+
+### Backwards incompatible changes
+
+* Require a mirror of Hex.pm to serve the `keys/intermediate` and `keys/signing` files and to pass on the `x-hex-freshness` response header. Hex needs them to verify the Hex.pm registry with the new registry signing scheme, so existing mirrors may not work until they are updated
 
 ### Enhancements
 
 * Exit `mix hex.info PACKAGE [VERSION]` with status 2 when the package or release doesn't exist, so scripts can tell it apart from other errors, which still exit with status 1
 * Add `--root-key PATH` to `mix hex.repo add` and `mix hex.repo set`. The registry of a repository with root keys is verified with the repository's key lists, which the root keys sign
 * Add `--root-threshold N` to `mix hex.repo add` and `mix hex.repo set`, the number of the repository's root keys that have to sign its intermediate key list
-* Verify the Hex.pm registry with the three Hex.pm root keys, two of which have to sign, and the key lists they sign, instead of the single RSA public key. A mirror has to serve the `keys/intermediate` and `keys/signing` files and pass on the `x-hex-freshness` response header. A hexpm repository that was given a key with `mix hex.repo set hexpm --public-key` or `--root-key` keeps being verified with that key. The cached registry of Hex.pm is fetched again once after the upgrade, so the first run needs a connection
+* Verify the Hex.pm registry with the three Hex.pm root keys, two of which have to sign, and the key lists they sign, instead of the single RSA public key. A hexpm repository that was given a key with `mix hex.repo set hexpm --public-key` or `--root-key` keeps being verified with that key. The cached registry of Hex.pm is fetched again once after the upgrade, so the first run needs a connection
 
 ### Bug fixes
 
@@ -18,8 +22,15 @@
 * Refuse `--auth-key` for the hexpm repository at `https://repo.hex.pm` in `mix hex.repo add` and `mix hex.repo set` while you are authenticated with `mix hex.user auth`
 * Remove the key of the hexpm repository on `mix hex.user deauth`
 * Fix `mix hex.repo show NAME --public-key` raising for a repository without a public key
+* Keep the build tools that `mix.lock` has for a package when `mix deps.update` updates it without a `deps` directory, as dependency update bots do. They were written as `[]` for packages that weren't fetched
+* Fix the registry crashing when the check for a new Hex version finishes after the task closed the registry. Tasks such as `mix hex.package fetch` could fail, and failed repeatedly in CI with an empty Hex home directory
 * Fix a command waiting 60 seconds and exiting with a timeout when a registry file isn't gzip data, such as an error page from a proxy
 * Stop using registry entries that were cached with `HEX_UNSAFE_REGISTRY` or `HEX_NO_VERIFY_REPO_ORIGIN` set once the check is enabled again
+
+### Security fixes
+
+* Open files and URLs on Windows, and under WSL without `xdg-open`, with `rundll32 url.dll,FileProtocolHandler` instead of `cmd /c start`. A URL from the API server could run commands through `cmd` when fetching dependencies started an organization authentication and when `mix hex.publish` opened the approval URL of a staged release ([GHSA-32v6-xv6r-7w2f](https://github.com/hexpm/hex/security/advisories/GHSA-32v6-xv6r-7w2f), CVE-2026-141260)
+* Open the browser on Windows with `rundll32 url.dll,FileProtocolHandler` instead of `cmd /c start` in `mix hex.user auth` and when a command such as `mix hex.publish` asks to authenticate. A verification URL from the API server could run commands through `cmd` ([GHSA-f4x4-qhcf-rrwh](https://github.com/hexpm/hex_core/security/advisories/GHSA-f4x4-qhcf-rrwh), CVE-2026-141137)
 
 ## v2.7.0 (2026-11-06)
 

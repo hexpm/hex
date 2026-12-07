@@ -1,7 +1,7 @@
 defmodule Hex.MixProject do
   use Mix.Project
 
-  @version "2.8.0-dev"
+  @version "2.8.0"
 
   def project do
     [
@@ -129,7 +129,7 @@ defmodule Hex.MixProject do
 
   @mk_ca_bundle_url "https://raw.githubusercontent.com/bagder/curl/master/scripts/mk-ca-bundle.pl"
   @mk_ca_bundle_cmd "mk-ca-bundle.pl"
-  @certdata_url "https://raw.githubusercontent.com/nss-dev/nss/refs/heads/master/lib/ckfw/builtins/certdata.txt"
+  @certdata_url "https://raw.githubusercontent.com/mozilla/nss/refs/heads/master/lib/ckfw/builtins/certdata.txt"
   @ca_bundle "ca-bundle.crt"
   @ca_bundle_target Path.join("lib/hex/http", @ca_bundle)
 
