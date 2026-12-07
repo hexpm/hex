@@ -69,9 +69,9 @@ function main {
   build ${hex_version} 28.4.1    1.19.5 1.19.0 noble-20260210.1
 
   # Elixir v1.20
-  build ${hex_version} 27.3.4.19 1.20.4 1.20.0 noble-20260917
-  build ${hex_version} 28.5.0.8  1.20.4 1.20.0 noble-20260917
-  build ${hex_version} 29.1.2    1.20.4 1.20.0 noble-20260917
+  build ${hex_version} 27.3.4.20 1.20.5 1.20.0 noble-20261120.1
+  build ${hex_version} 28.5.0.9  1.20.5 1.20.0 noble-20261120.1
+  build ${hex_version} 29.1.3    1.20.5 1.20.0 noble-20261120.1
 
   rm -rf _build
   rm "${hex_csv}.bak"
