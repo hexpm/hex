@@ -101,6 +101,79 @@ defmodule Mix.Tasks.Hex.PublishTest do
     defp docs(_), do: :ok
   end
 
+  defmodule SourceProject do
+    def project do
+      [
+        app: :publish_source_links,
+        version: "0.1.0",
+        description: "Example",
+        docs: fn ->
+          send(self(), :docs_options)
+          [source_url: "https://github.com/acme/demo"]
+        end,
+        package: [
+          organization: Process.get(:source_organization),
+          files: ["README.md"],
+          licenses: ["MIT"],
+          links: %{}
+        ]
+      ]
+    end
+  end
+
+  test "a private package build skips source discovery" do
+    Process.put(:source_organization, "acme")
+    Mix.Project.push(SourceProject)
+    build = Mix.Tasks.Hex.Build.prepare_package()
+    refute Map.has_key?(build.meta, :source_url_pattern)
+    refute_received :docs_options
+  end
+
+  test "build, package-only and combined publication produce the same source metadata" do
+    Mix.Project.push(SourceProject)
+
+    in_tmp(fn ->
+      set_home_tmp()
+      setup_auth("user2")
+      File.write!("README.md", "[examples](examples)")
+      File.mkdir!("examples")
+      File.write!("examples/example.ex", "")
+      sha = source_checkout()
+      private = Mix.Tasks.Hex.Build.prepare_package(organization: "acme")
+      refute Map.has_key?(private.meta, :source_url_pattern)
+      refute_received :docs_options
+      file = "publish_source_links-0.1.0.tar"
+      Mix.Tasks.Hex.Build.run([])
+      bytes = File.read!(file)
+      Mix.Tasks.Hex.Build.run([])
+      assert bytes == File.read!(file)
+      %{metadata: meta, outer_checksum: checksum} = Hex.Tar.unpack!(file, :memory)
+      assert meta["source_url_pattern"] == "https://github.com/acme/demo/blob/#{sha}/%{path}"
+      assert meta["source_paths"] == [["README.md", "examples", "examples", "directory"]]
+
+      for args <- [["package"], []] do
+        flush()
+        Mix.Tasks.Hex.Publish.run(args ++ ["--no-progress", "--replace", "--yes"])
+
+        assert shell_output() =~ "Package published to "
+
+        assert {:ok, {200, _, release}} =
+                 Hex.API.Release.get("hexpm", "publish_source_links", "0.1.0")
+
+        assert release["checksum"] == Base.encode16(checksum, case: :lower)
+      end
+
+      flush()
+      Mix.Task.reenable("docs")
+      Mix.Tasks.Hex.Publish.run(["docs", "--no-progress", "--replace"])
+      assert_received :docs_options
+      refute_received :docs_options
+      Mix.Tasks.Hex.Publish.run(["--revert", "0.1.0"])
+      refute_received :docs_options
+      assert {:ok, {404, _, _}} = Hex.API.Release.get("hexpm", "publish_source_links", "0.1.0")
+    end)
+  end
+
   test "ensure user exists" do
     Process.put(:hex_test_app_name, :publish_ensure_user_exists)
     Mix.Project.push(ReleaseSimple.MixProject)

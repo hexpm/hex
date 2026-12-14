@@ -101,6 +101,15 @@ defmodule Mix.Tasks.Hex.Build do
     name = package[:name] || config[:app]
     excluded = build_outputs(name, config, List.wrap(opts[:output]))
     meta = meta_for(config, package, deps, excluded)
+
+    meta =
+      if Keyword.get(opts, :source, true) and
+           (opts[:organization] || organization) in [nil, "hexpm"] do
+        Hex.Package.Source.add(meta, config)
+      else
+        meta
+      end
+
     {executables, missing_executables} = executables(package[:executables], meta.files, excluded)
 
     %{

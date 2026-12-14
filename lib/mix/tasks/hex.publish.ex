@@ -103,9 +103,10 @@ defmodule Mix.Tasks.Hex.Publish do
       Mix.raise("--dry-run can't be used with --revert")
     end
 
-    build = Build.prepare_package()
     revert_version = opts[:revert]
     revert = !!revert_version
+    source = not revert and args in [[], ["package"]]
+    build = Build.prepare_package(source: source, organization: opts[:organization])
     organization = opts[:organization] || build.organization
 
     case args do

@@ -16,6 +16,36 @@ defmodule Hex.Package do
     * `:description` - Short description of the project.
     * `:package` - Hex specific configuration (see [Package configuration](#module-package-configuration) below).
 
+    ## Source links on package pages
+
+    For public packages, Hex uses the project's `:source_url` or the
+    `:source_url` in `:docs` to link to files outside the package. You can
+    configure a specific revision in your project.
+
+        source_url: "https://github.com/acme/demo",
+        docs: [source_ref: "v1.0.0"]
+
+    Hex supports GitHub, GitLab and Bitbucket. If no source URL is configured,
+    Hex looks for a single repository in the package links. An explicit HTTPS
+    `:source_url_pattern` in `:docs` takes precedence. Use `%{path}` for the
+    filename. Hex removes the line number fragment from ExDoc patterns.
+    A zero-argument `:docs` function also runs during package builds.
+
+    Without a configured ref, Hex records the commit when the Git origin
+    matches the repository and the packaged files match that commit. Otherwise
+    it uses `HEAD` for GitHub and GitLab. For a project in a subdirectory or
+    a ref containing slashes, Hex records the commit if it verifies the ref
+    and packaged files against the checkout.
+
+    Building outside the checkout can produce a different package checksum
+    even with a configured ref. Git line ending conversions can prevent a
+    byte-for-byte match with the commit.
+
+    Hex uses the local Git tree to identify directories and links relative to
+    the repository root in packaged Markdown files. It doesn't fetch from Git
+    or copy the remote URL into the package. See [Package pages](https://hex.pm/docs/package-pages)
+    for how Hex.pm resolves links and images.
+
     ## Dependencies
 
     Dependencies are defined in mix's dependency format. But instead of using
