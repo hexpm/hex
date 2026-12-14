@@ -18,24 +18,28 @@ defmodule Hex.Package do
 
     ## Source links on package pages
 
-    For public packages, Hex uses the project's `:source_url` or the
-    `:source_url` in `:docs` to link to files outside the package. You can
-    configure a specific revision in your project.
+    For public packages, set `:source_url` to the repository root. Set
+    `:source_ref` to a tag, branch or commit. For a project in a subdirectory,
+    set `:source_directory` to its path relative to the repository root.
 
         source_url: "https://github.com/acme/demo",
-        docs: [source_ref: "v1.0.0"]
+        source_ref: "v1.0.0",
+        source_directory: "apps/demo"
 
-    Hex supports GitHub, GitLab and Bitbucket. If no source URL is configured,
-    Hex looks for a single repository in the package links. An explicit HTTPS
-    `:source_url_pattern` in `:docs` takes precedence. Use `%{path}` for the
-    filename. Hex removes the line number fragment from ExDoc patterns.
-    A zero-argument `:docs` function also runs during package builds.
+    Hex also reads these options from `:docs`. Each project option takes
+    precedence over the same option in `:docs`. A zero-argument `:docs`
+    function also runs during package builds. An explicit HTTPS
+    `:source_url_pattern` supplies the full URL including the directory.
+    Use `%{path}` for the filename. Hex removes the line number fragment
+    from ExDoc patterns. For a function or an unsupported pattern, Hex
+    records the configured repository fields and Hex.pm can infer file URLs
+    from them.
 
-    Without a configured ref, Hex records the commit when the Git origin
-    matches the repository and the packaged files match that commit. Otherwise
-    it uses `HEAD` for GitHub and GitLab. For a project in a subdirectory or
-    a ref containing slashes, Hex records the commit if it verifies the ref
-    and packaged files against the checkout.
+    If no source URL is configured, Hex looks for a single GitHub, GitLab
+    or Bitbucket repository in the package links. When the Git origin matches,
+    Hex can infer the project directory. Without a configured ref, Hex records
+    the commit if the packaged files match it. Otherwise Hex.pm can use the
+    default branch on GitHub and GitLab.
 
     Building outside the checkout can produce a different package checksum
     even with a configured ref. Git line ending conversions can prevent a

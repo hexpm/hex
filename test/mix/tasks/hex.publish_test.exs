@@ -125,7 +125,7 @@ defmodule Mix.Tasks.Hex.PublishTest do
     Process.put(:source_organization, "acme")
     Mix.Project.push(SourceProject)
     build = Mix.Tasks.Hex.Build.prepare_package()
-    refute Map.has_key?(build.meta, :source_url_pattern)
+    refute Map.has_key?(build.meta, :source_url)
     refute_received :docs_options
   end
 
@@ -140,7 +140,7 @@ defmodule Mix.Tasks.Hex.PublishTest do
       File.write!("examples/example.ex", "")
       sha = source_checkout()
       private = Mix.Tasks.Hex.Build.prepare_package(organization: "acme")
-      refute Map.has_key?(private.meta, :source_url_pattern)
+      refute Map.has_key?(private.meta, :source_url)
       refute_received :docs_options
       file = "publish_source_links-0.1.0.tar"
       Mix.Tasks.Hex.Build.run([])
@@ -148,7 +148,9 @@ defmodule Mix.Tasks.Hex.PublishTest do
       Mix.Tasks.Hex.Build.run([])
       assert bytes == File.read!(file)
       %{metadata: meta, outer_checksum: checksum} = Hex.Tar.unpack!(file, :memory)
-      assert meta["source_url_pattern"] == "https://github.com/acme/demo/blob/#{sha}/%{path}"
+      assert meta["source_url"] == "https://github.com/acme/demo"
+      assert meta["source_ref"] == sha
+      refute Map.has_key?(meta, "source_url_pattern")
       assert meta["source_paths"] == [["README.md", "examples", "examples", "directory"]]
 
       for args <- [["package"], []] do
@@ -161,6 +163,8 @@ defmodule Mix.Tasks.Hex.PublishTest do
                  Hex.API.Release.get("hexpm", "publish_source_links", "0.1.0")
 
         assert release["checksum"] == Base.encode16(checksum, case: :lower)
+        assert release["meta"]["source_ref"] == sha
+        assert release["meta"]["source_url"] == meta["source_url"]
       end
 
       flush()

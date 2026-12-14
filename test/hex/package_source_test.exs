@@ -18,6 +18,7 @@ defmodule Hex.Package.SourceTest do
 
   test "unusable patterns don't break package builds or fall through to a different source" do
     for pattern <- [
+          nil,
           fn _, _ -> "dynamic" end,
           "http://example.org/%{path}",
           "https://user:password@example.org/%{path}",
@@ -32,8 +33,30 @@ defmodule Hex.Package.SourceTest do
     end
   end
 
+  test "keeps the configured repository when an ExDoc pattern cannot be serialized" do
+    for pattern <- [fn _, _ -> "dynamic" end, "https://example.org/%{path}?plain=1"] do
+      source =
+        Source.add(@meta,
+          source_url: @repo,
+          source_ref: "v1",
+          docs: [source_url_pattern: pattern]
+        )
+
+      assert source.source_url == @repo
+      assert source.source_ref == "v1"
+      refute Map.has_key?(source, :source_url_pattern)
+    end
+
+    assert Source.add(@meta, source_url: @repo, docs: [source_url_pattern: nil]) == @meta
+
+    assert Source.add(@meta, source_url: nil, docs: [source_url: "https://example.org/demo"]).source_url ==
+             "https://example.org/demo"
+  end
+
   test "an unavailable docs dependency warns without leaking exception details" do
-    assert Source.add(@meta, docs: fn -> raise "private details" end) == @meta
+    assert Source.add(@meta, source_url: @repo, docs: fn -> raise "private details" end).source_url ==
+             @repo
+
     output = shell_output()
     assert output =~ "Couldn't evaluate :docs"
     refute output =~ "private details"
@@ -46,16 +69,60 @@ defmodule Hex.Package.SourceTest do
       System.put_env("PATH", tmp_path("no-git"))
       docs = [source_url: "https://bitbucket.org/acme/lib", source_ref: "release/1"]
 
-      assert Source.add(@meta, docs: docs).source_url_pattern ==
-               "https://bitbucket.org/acme/lib/src/release/1/%{path}"
+      assert %{source_url: "https://bitbucket.org/acme/lib", source_ref: "release/1"} =
+               Source.add(@meta, docs: docs)
 
-      assert Source.add(@meta, source_url: "https://gitlab.com/group/sub/lib.git/", docs: docs).source_url_pattern ==
-               "https://gitlab.com/group/sub/lib/-/blob/release/1/%{path}"
-
-      assert Source.add(@meta, []).source_url_pattern == @repo <> "/blob/HEAD/%{path}"
-      assert Source.add(@meta, source_url: docs[:source_url]) == @meta
+      root = Source.add(@meta, source_url: "https://gitlab.com/group/sub/lib.git/", docs: docs)
+      assert root.source_url == "https://gitlab.com/group/sub/lib"
+      assert root.source_ref == "release/1"
+      refute Map.has_key?(root, :source_url_pattern)
+      assert Source.add(@meta, []) == Map.put(@meta, :source_url, @repo)
+      assert Source.add(@meta, source_url: docs[:source_url]).source_url == docs[:source_url]
     after
       System.put_env("PATH", path)
+    end
+  end
+
+  test "root options override individual docs options and preserve named refs" do
+    docs = fn ->
+      [
+        source_url: "https://github.com/acme/other",
+        source_ref: "old",
+        source_directory: "apps/demo"
+      ]
+    end
+
+    meta = Source.add(@meta, source_url: @repo, source_ref: "release/1#tag", docs: docs)
+    assert meta.source_url == @repo
+    assert meta.source_ref == "release/1#tag"
+    assert meta.source_directory == "apps/demo"
+    refute Map.has_key?(meta, :source_url_pattern)
+    custom = "https://example.org/view/%{path}"
+
+    meta =
+      Source.add(@meta,
+        source_url: "https://example.org/lib",
+        source_url_pattern: custom,
+        source_directory: "my lib",
+        docs: [source_url_pattern: "ignored", source_ref: "v2"]
+      )
+
+    assert meta.source_url == "https://example.org/lib"
+    assert meta.source_ref == "v2"
+    assert meta.source_directory == "my lib"
+    assert meta.source_url_pattern == custom
+  end
+
+  test "skips invalid repository settings" do
+    for {field, value} <- [
+          source_url: "https://user:pass@github.com/acme/demo",
+          source_url: "https://example.org/repo?secret",
+          source_url: "https://example.org/../repo",
+          source_ref: "../main",
+          source_directory: "/absolute",
+          source_directory: "a\\b"
+        ] do
+      assert Source.add(@meta, [{field, value}]) == @meta
     end
   end
 
@@ -66,15 +133,49 @@ defmodule Hex.Package.SourceTest do
       File.write!("README.md", "<a href=\"docs\">Docs</a>")
       sha = source_checkout()
 
-      for {repo, route} <- [
-            {"https://gitlab.com/group/sub/demo", "-/blob"},
-            {"https://bitbucket.org/acme/demo", "src"}
+      for repo <- [
+            "https://gitlab.com/group/sub/demo",
+            "https://bitbucket.org/acme/demo"
           ] do
         git(["remote", "set-url", "origin", repo <> ".git"])
         meta = Source.add(@meta, source_url: repo)
-        assert meta.source_url_pattern == "#{repo}/#{route}/#{sha}/%{path}"
+        assert meta.source_url == repo
+        assert meta.source_ref == sha
         assert meta.source_paths == [["README.md", "docs", "docs", "directory"]]
       end
+    end)
+  end
+
+  test "explicit patterns preserve the full configured branch when checking directories" do
+    in_tmp(fn ->
+      File.mkdir_p!("apps/demo/examples")
+      File.write!("apps/demo/examples/example.ex", "")
+      File.write!("apps/demo/README.md", "[examples](examples)")
+      source_checkout()
+      git(["branch", "release/1"])
+
+      File.cd!("apps/demo", fn ->
+        pattern = @repo <> "/blob/release/1/apps/demo/%{path}"
+
+        meta =
+          Source.add(@meta,
+            source_url: @repo,
+            source_ref: "release/1",
+            source_directory: "apps/demo",
+            source_url_pattern: pattern
+          )
+
+        assert meta.source_ref == "release/1"
+        assert meta.source_paths == [["README.md", "examples", "apps/demo/examples", "directory"]]
+
+        for suffix <- ["/", ".git"] do
+          assert Source.add(@meta,
+                   source_url: @repo <> suffix,
+                   source_ref: "release/1",
+                   source_url_pattern: pattern
+                 ) == meta
+        end
+      end)
     end)
   end
 
@@ -83,7 +184,7 @@ defmodule Hex.Package.SourceTest do
     meta = %{@meta | links: links}
     assert Source.add(meta, []) == meta
     meta = %{@meta | links: Map.merge(links, %{"Source" => @repo, "GitHub" => @repo <> ".git"})}
-    assert Source.add(meta, []).source_url_pattern == @repo <> "/blob/HEAD/%{path}"
+    assert Source.add(meta, []).source_url == @repo
     meta = %{@meta | links: Map.put(meta.links, "Repository", "https://github.com/acme/other")}
     assert Source.add(meta, []) == meta
   end
@@ -103,7 +204,7 @@ defmodule Hex.Package.SourceTest do
       File.write!("CHANGELOG.md", "[ref]: /examples")
       sha = source_checkout()
       meta = Source.add(%{@meta | files: ~w(README.md README.markdown CHANGELOG.md)}, [])
-      assert meta.source_url_pattern == @repo <> "/blob/#{sha}/%{path}"
+      assert meta.source_ref == sha
 
       assert meta.source_paths == [
                ["CHANGELOG.md", "examples", "examples", "directory"],
@@ -112,9 +213,12 @@ defmodule Hex.Package.SourceTest do
 
       git(["tag", "v1"])
       tagged = Source.add(@meta, docs: [source_ref: "v1"])
-      assert tagged.source_url_pattern == @repo <> "/blob/v1/%{path}"
+      assert tagged.source_ref == "v1"
       assert tagged.source_paths == [["README.md", "examples", "examples", "directory"]]
-      assert Source.add(@meta, docs: [source_url_pattern: tagged.source_url_pattern]) == tagged
+
+      assert Source.add(@meta, docs: [source_url_pattern: @repo <> "/blob/v1/%{path}"]).source_paths ==
+               tagged.source_paths
+
       refute Map.has_key?(Source.add(@meta, docs: [source_ref: "v2"]), :source_paths)
     end)
   end
@@ -126,18 +230,17 @@ defmodule Hex.Package.SourceTest do
       sha = source_checkout()
       git(["remote", "set-url", "origin", "https://user:password@github.com/acme/demo.git"])
       File.write!("unrelated", "new")
-      assert Source.add(@meta, []).source_url_pattern == @repo <> "/blob/#{sha}/%{path}"
+      assert Source.add(@meta, []).source_ref == sha
       File.write!("generated.ex", "ignored")
 
-      assert Source.add(%{@meta | files: ["generated.ex"]}, []).source_url_pattern ==
-               @repo <> "/blob/HEAD/%{path}"
+      refute Map.has_key?(Source.add(%{@meta | files: ["generated.ex"]}, []), :source_ref)
 
       File.write!("README.md", "dirty")
       git(["add", "README.md"])
-      assert Source.add(@meta, []).source_url_pattern == @repo <> "/blob/HEAD/%{path}"
+      refute Map.has_key?(Source.add(@meta, []), :source_ref)
       File.write!("README.md", "clean")
       git(["remote", "set-url", "origin", "git@github.com:someone/fork.git"])
-      assert Source.add(@meta, []).source_url_pattern == @repo <> "/blob/HEAD/%{path}"
+      refute Map.has_key?(Source.add(@meta, []), :source_ref)
     end)
   end
 
@@ -155,7 +258,8 @@ defmodule Hex.Package.SourceTest do
       File.cd!("grpc", fn ->
         meta = %{@meta | files: ~w(README.md CHANGELOG.md lib lib/resolver.ex)}
         source = Source.add(meta, [])
-        assert source.source_url_pattern == @repo <> "/blob/#{sha}/grpc/%{path}"
+        assert source.source_ref == sha
+        assert source.source_directory == "grpc"
 
         assert source.source_paths == [
                  ["README.md", "grpc/lib/resolver.ex", "grpc/lib/resolver.ex", "file"],
@@ -174,29 +278,36 @@ defmodule Hex.Package.SourceTest do
       File.write!("grpc/lib/resolver.ex", "source")
       File.write!("grpc/README.md", "[resolver](grpc/lib/resolver.ex) [license](../LICENSE)")
       File.write!("LICENSE", "")
-      sha = source_checkout()
+      source_checkout()
       git(["tag", "v1"])
 
       File.cd!("grpc", fn ->
         config = [source_url: @repo <> "/tree/master/grpc", docs: [source_ref: "v1"]]
         source = Source.add(@meta, config)
-        assert source.source_url_pattern == @repo <> "/blob/#{sha}/grpc/%{path}"
+        assert source.source_url == @repo
+        assert source.source_ref == "v1"
+        assert source.source_directory == "grpc"
 
         assert source.source_paths == [
                  ["README.md", "grpc/lib/resolver.ex", "grpc/lib/resolver.ex", "file"]
                ]
 
-        assert Source.add(@meta, docs: [source_url_pattern: @repo <> "/blob/v1/grpc/%{path}"]) ==
-                 source
+        pattern = @repo <> "/blob/v1/grpc/%{path}"
+
+        assert Source.add(@meta, docs: [source_url_pattern: pattern]) ==
+                 Map.put(source, :source_url_pattern, pattern)
 
         assert Source.add(@meta, source_url: @repo <> "/tree/master/other") == @meta
 
-        assert Source.add(@meta, source_url: @repo, docs: [source_ref: "future"]).source_url_pattern ==
-                 @repo <> "/blob/future/grpc/%{path}"
+        assert %{source_ref: "future", source_directory: "grpc"} =
+                 Source.add(@meta, source_url: @repo, docs: [source_ref: "future"])
+
+        refute Map.has_key?(Source.add(@meta, source_directory: "different"), :source_paths)
 
         File.write!("README.md", "changed")
         dirty = Source.add(@meta, config)
-        assert dirty.source_url_pattern == @repo <> "/blob/v1/grpc/%{path}"
+        assert dirty.source_ref == "v1"
+        assert dirty.source_directory == "grpc"
         refute Map.has_key?(dirty, :source_paths)
       end)
     end)
