@@ -1,8 +1,6 @@
 defmodule Hex.Package.Source do
   @moduledoc false
 
-  alias Hex.Package.{Git, SourcePaths}
-
   @routes %{"github.com" => "blob", "gitlab.com" => "-/blob", "bitbucket.org" => "src"}
   @labels ["github", "gitlab", "bitbucket", "repository", "source", "source code"]
 
@@ -13,26 +11,28 @@ defmodule Hex.Package.Source do
     case Keyword.fetch(options, :source_url_pattern) do
       :error ->
         url = options[:source_url] || from_links(meta[:links])
-        add_repository(meta, url, options[:source_ref], options[:source_directory])
+        configured_source(meta, url, options)
 
       {:ok, nil} ->
         meta
 
       {:ok, pattern} ->
-        explicit(configured_source(meta, options), pattern, options)
+        explicit(configured_source(meta, options[:source_url], options), pattern)
     end
   end
 
-  defp configured_source(meta, options) do
-    url = options[:source_url]
+  defp configured_source(meta, url, options) do
     ref = options[:source_ref]
     directory = options[:source_directory]
 
     if is_binary(url) and valid_path?(ref) and valid_path?(directory) do
       root =
         case repository(url) do
-          {host, project} -> "https://#{host}/#{project}"
-          nil -> String.trim_trailing(url, "/")
+          {host, project} ->
+            "https://#{host}/#{project}"
+
+          nil ->
+            unless is_map_key(@routes, URI.parse(url).host), do: String.trim_trailing(url, "/")
         end
 
       if valid_url?(root), do: fields(meta, root, ref, directory), else: meta
@@ -41,16 +41,16 @@ defmodule Hex.Package.Source do
     end
   end
 
-  defp explicit(meta, pattern, options) when is_binary(pattern) do
+  defp explicit(meta, pattern) when is_binary(pattern) do
     pattern =
       pattern
       |> String.replace_suffix("#L%{line}", "")
       |> String.replace_suffix("#cl-%{line}", "")
 
-    if valid_pattern?(pattern), do: add_pattern(meta, pattern, options), else: meta
+    if valid_pattern?(pattern), do: Map.put(meta, :source_url_pattern, pattern), else: meta
   end
 
-  defp explicit(meta, _, _), do: meta
+  defp explicit(meta, _), do: meta
 
   defp docs_options(options) when is_list(options), do: options
 
@@ -103,104 +103,17 @@ defmodule Hex.Package.Source do
       end)
   end
 
-  defp add_repository(meta, url, ref, directory) when is_binary(url) do
-    # A GitHub tree URL can include slashes in both its branch and its path.
-    # Only use it when the checkout independently establishes the directory.
-    {root, tree} =
-      case String.split(url, "/", parts: 7) do
-        ["https:", "", "github.com", owner, name, "tree", tree] ->
-          {"https://github.com/#{owner}/#{name}", tree}
-
-        _ ->
-          {String.trim_trailing(url, "/"), nil}
-      end
-
-    with true <- valid_url?(root) and valid_path?(ref) and valid_path?(directory),
-         {host, project} = repo <- repository(root),
-         checkout = Git.checkout(repo, ref, meta.files),
-         true <- is_nil(tree) or matches_tree?(tree, checkout) do
-      prefix =
-        if checkout && checkout.prefix != "", do: String.trim_trailing(checkout.prefix, "/")
-
-      directory = directory || prefix
-      ref = ref || (checkout && checkout.sha)
-      url = "https://#{host}/#{project}"
-
-      if valid_path?(directory) and valid_url?(url) do
-        meta = fields(meta, url, ref, directory)
-
-        if checkout && checkout.sha && directory == prefix,
-          do: add_paths(meta, checkout),
-          else: meta
-      else
-        meta
-      end
-    else
-      nil -> fields(meta, root, ref, directory)
-      false -> meta
-    end
-  end
-
-  defp add_repository(meta, _, _, _), do: meta
-
   defp fields(meta, url, ref, directory) do
     meta = Map.put(meta, :source_url, url)
     meta = if ref, do: Map.put(meta, :source_ref, ref), else: meta
     if directory, do: Map.put(meta, :source_directory, directory), else: meta
   end
 
-  defp add_paths(meta, checkout) do
-    case SourcePaths.entries(meta.files, checkout) do
-      [] -> meta
-      paths -> Map.put(meta, :source_paths, paths)
-    end
-  end
-
-  defp matches_tree?(tree, %{prefix: prefix}) when prefix != "" do
-    String.ends_with?(String.trim_trailing(tree, "/") <> "/", "/" <> encode(prefix))
-  end
-
-  defp matches_tree?(_, _), do: false
-
-  defp encode(path), do: URI.encode(path, &(&1 == ?/ or URI.char_unreserved?(&1)))
-
-  defp add_pattern(meta, pattern, options) do
-    source = Map.put(meta, :source_url_pattern, pattern)
-
-    with host when is_map_key(@routes, host) <- URI.parse(pattern).host,
-         [root, tail] <- String.split(pattern, "/#{@routes[host]}/", parts: 2),
-         {^host, _} = repo <- repository(root),
-         [first, template] <- String.split(tail, "/", parts: 2) do
-      if String.contains?(template, "%{path}") do
-        revision = options[:source_ref] || URI.decode(first)
-        verify_pattern(source, repo, root, revision, tail, options)
-      else
-        meta
-      end
-    else
-      _ -> source
-    end
-  end
-
-  # A pattern already contains the full path. Only attach repository-relative
-  # mappings if the checkout confirms the exact ref and directory it names.
-  defp verify_pattern(meta, repo, root, ref, tail, options) do
-    with true <- is_nil(options[:source_url]) or meta[:source_url] == root,
-         true <- valid_path?(ref) and String.starts_with?(tail, encode(ref) <> "/"),
-         %{sha: sha, prefix: prefix} = checkout when is_binary(sha) <-
-           Git.checkout(repo, ref, meta.files),
-         true <- tail == encode(ref) <> "/" <> encode(prefix) <> "%{path}",
-         directory = if(prefix != "", do: String.trim_trailing(prefix, "/")),
-         true <- is_nil(options[:source_directory]) or options[:source_directory] == directory do
-      meta |> fields(root, ref, directory) |> add_paths(checkout)
-    else
-      _ -> meta
-    end
-  end
-
   defp valid_pattern?(pattern) when byte_size(pattern) <= 2048 do
     with [left, right] <- String.split(pattern, "%{path}"),
-         true <- String.contains?(URI.parse(pattern).path || "", "%{path}") do
+         %URI{host: host, path: path} when is_binary(path) <- URI.parse(pattern),
+         true <- String.contains?(path, "%{path}"),
+         true <- valid_placeholder?(host, left) do
       valid_url?(left <> "file" <> right)
     else
       _ -> false
@@ -209,20 +122,39 @@ defmodule Hex.Package.Source do
 
   defp valid_pattern?(_), do: false
 
+  defp valid_placeholder?(host, left) when is_map_key(@routes, host) do
+    case String.split(left, "/#{@routes[host]}/", parts: 2) do
+      [root, tail] -> is_nil(repository(root)) or String.contains?(tail, "/")
+      _ -> true
+    end
+  end
+
+  defp valid_placeholder?(_, _), do: true
+
   defp valid_url?(url) when is_binary(url) and byte_size(url) <= 2048 do
     with %{scheme: "https", host: host, path: "/" <> path} = uri when host != "" <-
            :uri_string.parse(url),
          false <-
            Map.has_key?(uri, :userinfo) or Map.has_key?(uri, :query) or
              Map.has_key?(uri, :fragment),
-         decoded when is_binary(decoded) <- SourcePaths.decode(path) do
-      valid_path?(decoded)
+         [_ | escapes] <- String.split(path, "%"),
+         true <- Enum.all?(escapes, &valid_escape?/1) do
+      valid_path?(URI.decode(path))
     else
       _ -> false
     end
   end
 
   defp valid_url?(_), do: false
+
+  defp valid_escape?(<<hex::binary-size(2), _::binary>>) do
+    case Base.decode16(hex, case: :mixed) do
+      {:ok, byte} -> byte != "/"
+      :error -> false
+    end
+  end
+
+  defp valid_escape?(_), do: false
 
   defp valid_path?(nil), do: true
 
