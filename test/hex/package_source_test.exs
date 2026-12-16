@@ -38,8 +38,7 @@ defmodule Hex.Package.SourceTest do
       source =
         Source.add(@meta,
           source_url: @repo,
-          source_ref: "v1",
-          docs: [source_url_pattern: pattern]
+          docs: [source_ref: "v1", source_url_pattern: pattern]
         )
 
       assert source.source_url == @repo
@@ -58,7 +57,7 @@ defmodule Hex.Package.SourceTest do
              @repo
 
     output = shell_output()
-    assert output =~ "Couldn't evaluate :docs"
+    assert output =~ "Couldn't evaluate :docs, ignoring its source options"
     refute output =~ "private details"
   end
 
@@ -83,16 +82,24 @@ defmodule Hex.Package.SourceTest do
     end
   end
 
-  test "root options override individual docs options and preserve named refs" do
+  test "only the project source URL overrides docs options" do
     docs = fn ->
       [
         source_url: "https://github.com/acme/other",
-        source_ref: "old",
+        source_ref: "release/1#tag",
         source_directory: "apps/demo"
       ]
     end
 
-    meta = Source.add(@meta, source_url: @repo, source_ref: "release/1#tag", docs: docs)
+    meta =
+      Source.add(@meta,
+        source_url: @repo,
+        source_ref: "ignored",
+        source_directory: "other",
+        source_url_pattern: "https://other.example/%{path}",
+        docs: docs
+      )
+
     assert meta.source_url == @repo
     assert meta.source_ref == "release/1#tag"
     assert meta.source_directory == "apps/demo"
@@ -102,9 +109,7 @@ defmodule Hex.Package.SourceTest do
     meta =
       Source.add(@meta,
         source_url: "https://example.org/lib",
-        source_url_pattern: custom,
-        source_directory: "my lib",
-        docs: [source_url_pattern: "ignored", source_ref: "v2"]
+        docs: [source_url_pattern: custom, source_directory: "my lib", source_ref: "v2"]
       )
 
     assert meta.source_url == "https://example.org/lib"
@@ -114,15 +119,21 @@ defmodule Hex.Package.SourceTest do
   end
 
   test "skips invalid repository settings" do
+    for url <- [
+          "https://user:pass@github.com/acme/demo",
+          "https://example.org/repo?secret",
+          "https://example.org/../repo"
+        ] do
+      assert Source.add(@meta, source_url: url) == @meta
+      assert Source.add(@meta, docs: [source_url: url]) == @meta
+    end
+
     for {field, value} <- [
-          source_url: "https://user:pass@github.com/acme/demo",
-          source_url: "https://example.org/repo?secret",
-          source_url: "https://example.org/../repo",
           source_ref: "../main",
           source_directory: "/absolute",
           source_directory: "a\\b"
         ] do
-      assert Source.add(@meta, [{field, value}]) == @meta
+      assert Source.add(@meta, docs: [{field, value}]) == @meta
     end
   end
 
@@ -160,9 +171,11 @@ defmodule Hex.Package.SourceTest do
         meta =
           Source.add(@meta,
             source_url: @repo,
-            source_ref: "release/1",
-            source_directory: "apps/demo",
-            source_url_pattern: pattern
+            docs: [
+              source_ref: "release/1",
+              source_directory: "apps/demo",
+              source_url_pattern: pattern
+            ]
           )
 
         assert meta.source_ref == "release/1"
@@ -171,8 +184,7 @@ defmodule Hex.Package.SourceTest do
         for suffix <- ["/", ".git"] do
           assert Source.add(@meta,
                    source_url: @repo <> suffix,
-                   source_ref: "release/1",
-                   source_url_pattern: pattern
+                   docs: [source_ref: "release/1", source_url_pattern: pattern]
                  ) == meta
         end
       end)
@@ -302,7 +314,10 @@ defmodule Hex.Package.SourceTest do
         assert %{source_ref: "future", source_directory: "grpc"} =
                  Source.add(@meta, source_url: @repo, docs: [source_ref: "future"])
 
-        refute Map.has_key?(Source.add(@meta, source_directory: "different"), :source_paths)
+        refute Map.has_key?(
+                 Source.add(@meta, docs: [source_directory: "different"]),
+                 :source_paths
+               )
 
         File.write!("README.md", "changed")
         dirty = Source.add(@meta, config)

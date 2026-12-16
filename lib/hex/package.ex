@@ -18,22 +18,26 @@ defmodule Hex.Package do
 
     ## Source links on package pages
 
-    For public packages, set `:source_url` to the repository root. Set
-    `:source_ref` to a tag, branch or commit. For a project in a subdirectory,
-    set `:source_directory` to its path relative to the repository root.
+    For public packages, set `:source_url` to the repository root in your
+    Mix project. Hex also accepts `:source_url` under `:docs` if the project
+    doesn't set it.
 
         source_url: "https://github.com/acme/demo",
-        source_ref: "v1.0.0",
-        source_directory: "apps/demo"
+        docs: [
+          source_ref: "v1.0.0",
+          source_directory: "apps/demo"
+        ]
 
-    Hex also reads these options from `:docs`. Each project option takes
-    precedence over the same option in `:docs`. A zero-argument `:docs`
-    function also runs during package builds. An explicit HTTPS
-    `:source_url_pattern` supplies the full URL including the directory.
-    Use `%{path}` for the filename. Hex removes the line number fragment
-    from ExDoc patterns. For a function or an unsupported pattern, Hex
-    records the configured repository fields and Hex.pm can infer file URLs
-    from them.
+    Hex reads the same `:docs` options as ExDoc. Set `:source_ref` to a tag,
+    branch or commit. Set `:source_directory` for a project in a subdirectory
+    of the repository. A zero-argument `:docs` function also runs during
+    package builds.
+
+    An explicit HTTPS `:source_url_pattern` under `:docs` supplies the full URL
+    including the directory. Use `%{path}` for the filename. Hex removes the
+    line number fragment from ExDoc patterns. For a function or an unsupported
+    pattern, Hex records the configured repository fields and Hex.pm can infer
+    file URLs from them.
 
     If no source URL is configured, Hex looks for a single GitHub, GitLab
     or Bitbucket repository in the package links. When the Git origin matches,

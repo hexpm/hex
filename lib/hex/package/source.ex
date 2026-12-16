@@ -6,11 +6,9 @@ defmodule Hex.Package.Source do
   @routes %{"github.com" => "blob", "gitlab.com" => "-/blob", "bitbucket.org" => "src"}
   @labels ["github", "gitlab", "bitbucket", "repository", "source", "source code"]
 
-  @keys [:source_url, :source_ref, :source_directory, :source_url_pattern]
-
   def add(meta, config) do
-    root = config |> Keyword.take(@keys) |> Enum.reject(&(&1 == {:source_url, nil}))
-    options = Keyword.merge(docs_options(config[:docs]), root)
+    docs = docs_options(config[:docs])
+    options = if url = config[:source_url], do: Keyword.put(docs, :source_url, url), else: docs
 
     case Keyword.fetch(options, :source_url_pattern) do
       :error ->
@@ -61,7 +59,7 @@ defmodule Hex.Package.Source do
     if is_list(options), do: options, else: []
   rescue
     _ ->
-      Hex.Shell.warn("Couldn't evaluate :docs, using project source options")
+      Hex.Shell.warn("Couldn't evaluate :docs, ignoring its source options")
       []
   end
 
