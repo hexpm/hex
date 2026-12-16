@@ -123,6 +123,30 @@ defmodule HexTest.Case do
     end
   end
 
+  def source_checkout do
+    git(["init", "-q"])
+    git(["remote", "add", "origin", "git@github.com:acme/demo.git"])
+    git(["add", "."])
+
+    git([
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--no-gpg-sign",
+      "-qm",
+      "Fixture"
+    ])
+
+    git(["rev-parse", "HEAD"])
+  end
+
+  def git(args) do
+    {output, 0} = System.cmd("git", args, stderr_to_stdout: true)
+    String.trim(output)
+  end
+
   def purge(modules) do
     Enum.each(modules, fn m ->
       :code.delete(m)

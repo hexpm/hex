@@ -2,6 +2,10 @@
 
 ## v2.9.0-dev
 
+### Enhancements
+
+* Record source links in public packages built with `mix hex.build` and `mix hex.publish` so Hex.pm can link to files and directories at the release revision. Building from a matching Git checkout can produce a different checksum than building from a source archive
+
 ## v2.8.0 (2026-12-07)
 
 ### Backwards incompatible changes

@@ -16,6 +16,44 @@ defmodule Hex.Package do
     * `:description` - Short description of the project.
     * `:package` - Hex specific configuration (see [Package configuration](#module-package-configuration) below).
 
+    ## Source links on package pages
+
+    For public packages, set `:source_url` to the repository root in your
+    Mix project. Hex also accepts `:source_url` under `:docs` if the project
+    doesn't set it.
+
+        source_url: "https://github.com/acme/demo",
+        docs: [
+          source_ref: "v1.0.0",
+          source_directory: "apps/demo"
+        ]
+
+    Hex reads the same `:docs` options as ExDoc. Set `:source_ref` to a tag,
+    branch or commit. Set `:source_directory` for a project in a subdirectory
+    of the repository. A zero-argument `:docs` function also runs during
+    package builds.
+
+    An explicit HTTPS `:source_url_pattern` under `:docs` supplies the full URL
+    including the directory. Use `%{path}` for the filename. Hex removes the
+    line number fragment from ExDoc patterns. For a function or an unsupported
+    pattern, Hex records the configured repository fields and Hex.pm can infer
+    file URLs from them.
+
+    If no source URL is configured, Hex looks for a single GitHub, GitLab
+    or Bitbucket repository in the package links. When the Git origin matches,
+    Hex can infer the project directory. Without a configured ref, Hex records
+    the commit if the packaged files match it. Otherwise Hex.pm can use the
+    default branch on GitHub and GitLab.
+
+    Building outside the checkout can produce a different package checksum
+    even with a configured ref. Git line ending conversions can prevent a
+    byte-for-byte match with the commit.
+
+    Hex uses the local Git tree to identify directories and links relative to
+    the repository root in packaged Markdown files. It doesn't fetch from Git
+    or copy the remote URL into the package. See [Package pages](https://hex.pm/docs/package-pages)
+    for how Hex.pm resolves links and images.
+
     ## Dependencies
 
     Dependencies are defined in mix's dependency format. But instead of using
