@@ -135,7 +135,7 @@ defmodule Hex.API.OAuthTest do
     test "exchanges API key with multiple scopes" do
       Hexpm.new_user("apikey_multi", "apikey_multi@example.com", "password")
 
-      permissions = [%{"domain" => "api"}, %{"domain" => "repositories"}]
+      permissions = [%{"domain" => "api"}]
 
       [key: api_key] = Hexpm.new_key("apikey_multi", "api_key_multi", permissions)
 
@@ -144,13 +144,13 @@ defmodule Hex.API.OAuthTest do
 
       assert is_binary(response["access_token"])
       assert response["token_type"] == "bearer"
-      assert response["scope"] == "api repository:hexpm"
+      assert response["scope"] == "api"
     end
 
     test "accepts scopes as list" do
       Hexpm.new_user("apikey_list", "apikey_list@example.com", "password")
 
-      permissions = [%{"domain" => "api"}, %{"domain" => "repositories"}]
+      permissions = [%{"domain" => "api"}]
 
       [key: api_key] = Hexpm.new_key("apikey_list", "api_key_list", permissions)
 
@@ -158,7 +158,7 @@ defmodule Hex.API.OAuthTest do
                Hex.API.OAuth.exchange_api_key(api_key, ["api", "repositories"])
 
       assert is_binary(response["access_token"])
-      assert response["scope"] == "api repository:hexpm"
+      assert response["scope"] == "api"
     end
 
     test "sends name parameter when provided" do

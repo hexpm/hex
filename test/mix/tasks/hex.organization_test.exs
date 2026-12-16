@@ -55,8 +55,10 @@ defmodule Mix.Tasks.Hex.OrganizationTest do
       auth = Hexpm.new_tfa_user("orgauthkey", "orgauthkey@mail.com", "password")
       Hexpm.new_repo("myorgauthkey", auth)
 
-      parameters = [%{"domain" => "repository", "resource" => "myorgauthkey"}]
-      [key: secret] = Hexpm.new_key("orgauthkey", "orgauthkey", parameters)
+      permissions = [%{"domain" => "repository", "resource" => "myorgauthkey"}]
+
+      {:ok, {201, _, %{"secret" => secret}}} =
+        Hex.API.Key.Organization.new("myorgauthkey", "ci", permissions, auth)
 
       Mix.Tasks.Hex.Organization.run(["auth", "myorgauthkey", "--key", secret])
 
@@ -97,8 +99,11 @@ defmodule Mix.Tasks.Hex.OrganizationTest do
       auth = Hexpm.new_tfa_user("orgdeauth", "orgdeauth@mail.com", "password")
       Hexpm.new_repo("myorgdeauth", auth)
 
-      parameters = [%{"domain" => "repository", "resource" => "myorgdeauth"}]
-      [key: secret] = Hexpm.new_key("orgdeauth", "orgdeauth", parameters)
+      permissions = [%{"domain" => "repository", "resource" => "myorgdeauth"}]
+
+      {:ok, {201, _, %{"secret" => secret}}} =
+        Hex.API.Key.Organization.new("myorgdeauth", "ci", permissions, auth)
+
       Mix.Tasks.Hex.Organization.run(["auth", "myorgdeauth", "--key", secret])
       assert Hex.Config.read_repos(Hex.Config.read())["hexpm:myorgdeauth"]
 
