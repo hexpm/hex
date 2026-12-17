@@ -40,19 +40,10 @@ defmodule Hex.Package do
     file URLs from them.
 
     If no source URL is configured, Hex looks for a single GitHub, GitLab
-    or Bitbucket repository in the package links. When the Git origin matches,
-    Hex can infer the project directory. Without a configured ref, Hex records
-    the commit if the packaged files match it. Otherwise Hex.pm can use the
-    default branch on GitHub and GitLab.
-
-    Building outside the checkout can produce a different package checksum
-    even with a configured ref. Git line ending conversions can prevent a
-    byte-for-byte match with the commit.
-
-    Hex uses the local Git tree to identify directories and links relative to
-    the repository root in packaged Markdown files. It doesn't fetch from Git
-    or copy the remote URL into the package. See [Package pages](https://hex.pm/docs/package-pages)
-    for how Hex.pm resolves links and images.
+    or Bitbucket repository in the package links. Without a configured ref,
+    Hex.pm can use the default branch on GitHub and GitLab.
+    See [Package pages](https://hex.pm/docs/package-pages) for how Hex.pm
+    resolves links and images.
 
     ## Dependencies
 

@@ -138,13 +138,10 @@ defmodule HexTest.Case do
       "-qm",
       "Fixture"
     ])
-
-    git(["rev-parse", "HEAD"])
   end
 
-  def git(args) do
-    {output, 0} = System.cmd("git", args, stderr_to_stdout: true)
-    String.trim(output)
+  defp git(args) do
+    {_, 0} = System.cmd("git", args, stderr_to_stdout: true)
   end
 
   def purge(modules) do
