@@ -49,7 +49,7 @@ defmodule Hex.HTTP do
 
     result =
       retry(method, request, http_opts, @request_retries, profile, fn request, http_opts ->
-        redirect(request, http_opts, @request_redirects, fn request, http_opts ->
+        redirect(method, request, http_opts, @request_redirects, fn method, request, http_opts ->
           timeout(request, http_opts, timeout, fn request, http_opts ->
             :httpc.request(method, request, http_opts, request_opts, profile)
             |> receive_response(profile, :memory, max_body_size)
@@ -83,7 +83,7 @@ defmodule Hex.HTTP do
 
     result =
       retry(method, request, http_opts, @request_retries, profile, fn request, http_opts ->
-        redirect(request, http_opts, @request_redirects, fn request, http_opts ->
+        redirect(method, request, http_opts, @request_redirects, fn method, request, http_opts ->
           timeout(request, http_opts, timeout, fn request, http_opts ->
             :httpc.request(method, request, http_opts, request_opts, profile)
             |> receive_response(profile, {:file, filename}, max_body_size)
@@ -365,12 +365,12 @@ defmodule Hex.HTTP do
 
   defp retry(_method, request, http_opts, _times, _profile, fun), do: fun.(request, http_opts)
 
-  defp redirect(request, http_opts, times, fun) do
-    case fun.(request, http_opts) do
+  defp redirect(method, request, http_opts, times, fun) do
+    case fun.(method, request, http_opts) do
       {:ok, code, headers, body} ->
         case handle_redirect(code, headers) do
           {:ok, location} when times > 0 ->
-            do_redirect(request, http_opts, location, times, fun)
+            do_redirect(method, code, request, http_opts, location, times, fun)
 
           {:ok, _location} ->
             Mix.raise("Too many redirects")
@@ -382,7 +382,7 @@ defmodule Hex.HTTP do
       {:ok, code, headers} ->
         case handle_redirect(code, headers) do
           {:ok, location} when times > 0 ->
-            do_redirect(request, http_opts, location, times, fun)
+            do_redirect(method, code, request, http_opts, location, times, fun)
 
           {:ok, _location} ->
             Mix.raise("Too many redirects")
@@ -396,13 +396,35 @@ defmodule Hex.HTTP do
     end
   end
 
-  defp do_redirect(request, http_opts, location, times, fun) do
+  defp do_redirect(method, code, request, http_opts, location, times, fun) do
     ssl_opts = Hex.HTTP.SSL.ssl_opts(to_string(location))
     http_opts = Keyword.put(http_opts, :ssl, ssl_opts)
+    {method, request} = redirect_method(method, code, request)
 
-    request
-    |> update_request(location)
-    |> redirect(http_opts, times - 1, fun)
+    redirect(method, update_request(request, location), http_opts, times - 1, fun)
+  end
+
+  # A POST is redirected as a GET without content on 301 and 302, and so is
+  # any method other than GET and HEAD on 303
+  defp redirect_method(:post, code, request) when code in [301, 302] do
+    {:get, drop_content(request)}
+  end
+
+  defp redirect_method(method, 303, request) when method not in [:get, :head] do
+    {:get, drop_content(request)}
+  end
+
+  defp redirect_method(method, _code, request) do
+    {method, request}
+  end
+
+  defp drop_content({url, headers, _content_type, _body}) do
+    headers =
+      Enum.reject(headers, fn {name, _value} ->
+        String.downcase(to_string(name)) in ["content-length", "expect"]
+      end)
+
+    {url, headers}
   end
 
   defp handle_redirect(code, headers)

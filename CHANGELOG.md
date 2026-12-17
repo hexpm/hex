@@ -6,6 +6,10 @@
 
 * Record the source repository, revision and directory in public packages built with `mix hex.build` and `mix hex.publish` so Hex.pm can resolve relative links and images
 
+### Bug fixes
+
+* Redirect a POST request as a GET without its body when an API, repository or mirror answers with a 301, 302 or 303, so the key that `mix hex.organization auth --key` sends isn't sent to the redirect target
+
 ## v2.8.0 (2026-12-07)
 
 ### Backwards incompatible changes

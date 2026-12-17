@@ -170,6 +170,40 @@ defmodule Hex.HTTPTest do
              )
   end
 
+  for {code, method} <- [{301, :post}, {302, :post}, {303, :post}, {303, :put}] do
+    test "request redirects #{method} as GET without content on #{code}", %{bypass: bypass} do
+      target = Bypass.open()
+      method_string = unquote(method) |> Atom.to_string() |> String.upcase()
+
+      Bypass.expect_once(bypass, method_string, "/start", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("location", "http://localhost:#{target.port}/target")
+        |> Plug.Conn.resp(unquote(code), "")
+      end)
+
+      Bypass.expect_once(target, "GET", "/target", fn conn ->
+        assert Plug.Conn.get_req_header(conn, "authorization") == []
+        assert Plug.Conn.get_req_header(conn, "content-type") == []
+        assert Plug.Conn.get_req_header(conn, "content-length") == []
+        assert Plug.Conn.get_req_header(conn, "expect") == []
+        assert {:ok, "", conn} = Plug.Conn.read_body(conn)
+        Plug.Conn.resp(conn, 200, "")
+      end)
+
+      headers = %{"authorization" => "key", "expect" => "100-continue"}
+      adapter_config = %{progress_callback: fn _size -> :ok end}
+
+      assert {:ok, {200, _headers, ""}} =
+               Hex.HTTP.request(
+                 unquote(method),
+                 "http://localhost:#{bypass.port}/start",
+                 headers,
+                 {"text/plain", "secret"},
+                 adapter_config
+               )
+    end
+  end
+
   test "request drops netrc credentials on a redirect to another port", %{bypass: bypass} do
     target = Bypass.open()
 
