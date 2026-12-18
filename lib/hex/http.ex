@@ -419,6 +419,10 @@ defmodule Hex.HTTP do
   end
 
   defp drop_content({url, headers, _content_type, _body}) do
+    drop_content({url, headers})
+  end
+
+  defp drop_content({url, headers}) do
     headers =
       Enum.reject(headers, fn {name, _value} ->
         String.downcase(to_string(name)) in ["content-length", "expect"]

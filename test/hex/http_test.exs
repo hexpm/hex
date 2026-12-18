@@ -204,6 +204,21 @@ defmodule Hex.HTTPTest do
     end
   end
 
+  test "request redirects delete without content as GET on 303", %{bypass: bypass} do
+    Bypass.expect_once(bypass, "DELETE", "/start", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("location", "http://localhost:#{bypass.port}/target")
+      |> Plug.Conn.resp(303, "")
+    end)
+
+    Bypass.expect_once(bypass, "GET", "/target", fn conn ->
+      Plug.Conn.resp(conn, 200, "")
+    end)
+
+    assert {:ok, {200, _headers, ""}} =
+             Hex.HTTP.request(:delete, "http://localhost:#{bypass.port}/start", %{}, :undefined)
+  end
+
   test "request drops netrc credentials on a redirect to another port", %{bypass: bypass} do
     target = Bypass.open()
 
