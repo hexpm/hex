@@ -184,7 +184,8 @@ defmodule Hex.HTTPTest do
       Bypass.expect_once(target, "GET", "/target", fn conn ->
         assert Plug.Conn.get_req_header(conn, "authorization") == []
         assert Plug.Conn.get_req_header(conn, "content-type") == []
-        assert Plug.Conn.get_req_header(conn, "content-length") == []
+        # httpc before OTP 28 sends content-length 0 on requests without a body
+        assert Plug.Conn.get_req_header(conn, "content-length") in [[], ["0"]]
         assert Plug.Conn.get_req_header(conn, "expect") == []
         assert {:ok, "", conn} = Plug.Conn.read_body(conn)
         Plug.Conn.resp(conn, 200, "")
