@@ -8,7 +8,7 @@
 
 ### Bug fixes
 
-* Redirect a POST request as a GET without its body when an API, repository or mirror answers with a 301, 302 or 303, so the key that `mix hex.organization auth --key` sends isn't sent to the redirect target
+* Redirect a POST request as a GET without its body when the API answers with a 301, 302 or 303, so on those responses the redirect target doesn't receive the key that `mix hex.organization auth --key` sends
 
 ## v2.8.0 (2026-12-07)
 
